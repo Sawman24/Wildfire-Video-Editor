@@ -21,8 +21,29 @@ def main():
 
     # 1. CMake Configure & Build
     print("\n--- [1/6] Compiling Wildfire Video Editor in Release Mode ---")
+    qt_candidates = [
+        "/opt/homebrew/opt/qt@6",
+        "/opt/homebrew/opt/qt",
+        "/usr/local/opt/qt@6",
+        "/usr/local/opt/qt",
+    ]
     qt_prefix = "/opt/homebrew/opt/qt"
+    for cand in qt_candidates:
+        if os.path.exists(cand):
+            qt_prefix = cand
+            break
+
+    ffmpeg_candidates = [
+        "/opt/homebrew/opt/ffmpeg",
+        "/opt/homebrew",
+        "/usr/local/opt/ffmpeg",
+        "/usr/local",
+    ]
     ffmpeg_prefix = "/opt/homebrew/opt/ffmpeg"
+    for cand in ffmpeg_candidates:
+        if os.path.exists(cand):
+            ffmpeg_prefix = cand
+            break
 
     run([
         "cmake", "-B", str(build_dir), "-S", str(root_dir),
@@ -47,9 +68,22 @@ def main():
 
     # 2. Run macdeployqt
     print("\n--- [2/6] Deploying Qt Frameworks & Plugins via macdeployqt ---")
-    macdeployqt = f"{qt_prefix}/bin/macdeployqt"
-    if os.path.exists(macdeployqt):
-        run([macdeployqt, str(app_bundle), "-libpath=/opt/homebrew/lib", "-libpath=/usr/local/lib"], check=False)
+    macdeployqt_candidates = [
+        f"{qt_prefix}/bin/macdeployqt",
+        "/opt/homebrew/opt/qt@6/bin/macdeployqt",
+        "/opt/homebrew/opt/qt/bin/macdeployqt",
+        "/usr/local/opt/qt@6/bin/macdeployqt",
+        "/usr/local/opt/qt/bin/macdeployqt",
+        "macdeployqt",
+    ]
+    macdeployqt_bin = None
+    for cand in macdeployqt_candidates:
+        if shutil.which(cand) or os.path.exists(cand):
+            macdeployqt_bin = cand
+            break
+
+    if macdeployqt_bin:
+        run([macdeployqt_bin, str(app_bundle), "-libpath=/opt/homebrew/lib", "-libpath=/usr/local/lib"], check=False)
     else:
         print("macdeployqt not found, proceeding with dynamic library resolution...")
 

@@ -146,10 +146,7 @@ jobs:
 
       - name: Package Standalone Portable Windows App
         if: matrix.platform == 'windows'
-        run: |
-          windeployqt build/Release/WildfireVideoEditor.exe --no-compiler-runtime --no-translations
-          cp "$FFMPEG_DIR"/bin/*.dll build/Release/
-          7z a WildfireVideoEditor-Windows-Portable.zip ./build/Release/*
+        run: python bundle_win.py
 
       - name: Upload Windows Portable Artifact
         if: matrix.platform == 'windows'
