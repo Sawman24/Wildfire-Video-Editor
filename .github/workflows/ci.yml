@@ -1,8 +1,9 @@
-name: Build & Test Multiplatform CI
+name: Build & Release Multiplatform Workstation
 
 on:
   push:
     branches: [ main ]
+    tags: [ 'v*' ]
   pull_request:
     branches: [ main ]
 
@@ -29,7 +30,7 @@ jobs:
         uses: actions/checkout@v4
 
       # -----------------------------------------------------------------------
-      # macOS Setup & Build
+      # macOS Setup, Build & Package
       # -----------------------------------------------------------------------
       - name: Install macOS Dependencies
         if: matrix.platform == 'macos'
@@ -47,8 +48,19 @@ jobs:
         if: matrix.platform == 'macos'
         run: cmake --build build --config Release --parallel
 
+      - name: Bundle Standalone Portable macOS App
+        if: matrix.platform == 'macos'
+        run: python3 bundle_mac.py
+
+      - name: Upload macOS Portable Artifact
+        if: matrix.platform == 'macos'
+        uses: actions/upload-artifact@v4
+        with:
+          name: WildfireVideoEditor-macOS-Portable
+          path: build/WildfireVideoEditor-macOS-Portable.zip
+
       # -----------------------------------------------------------------------
-      # Linux Setup & Build
+      # Linux Setup, Build & Package
       # -----------------------------------------------------------------------
       - name: Install Linux Dependencies
         if: matrix.platform == 'linux'
@@ -77,8 +89,22 @@ jobs:
         if: matrix.platform == 'linux'
         run: cmake --build build --config Release --parallel
 
+      - name: Package Linux Binary
+        if: matrix.platform == 'linux'
+        run: |
+          mkdir -p dist/bin
+          cp build/WildfireVideoEditor dist/bin/
+          tar -czvf WildfireVideoEditor-Linux.tar.gz -C dist .
+
+      - name: Upload Linux Artifact
+        if: matrix.platform == 'linux'
+        uses: actions/upload-artifact@v4
+        with:
+          name: WildfireVideoEditor-Linux
+          path: WildfireVideoEditor-Linux.tar.gz
+
       # -----------------------------------------------------------------------
-      # Windows Setup & Build
+      # Windows Setup, Build & Package
       # -----------------------------------------------------------------------
       - name: Set up Python (Windows)
         if: matrix.platform == 'windows'
@@ -113,3 +139,17 @@ jobs:
       - name: Build (Windows)
         if: matrix.platform == 'windows'
         run: cmake --build build --config Release --parallel
+
+      - name: Package Standalone Portable Windows App
+        if: matrix.platform == 'windows'
+        run: |
+          windeployqt build/Release/WildfireVideoEditor.exe --no-compiler-runtime --no-translations
+          cp "$FFMPEG_DIR"/bin/*.dll build/Release/
+          7z a WildfireVideoEditor-Windows-Portable.zip ./build/Release/*
+
+      - name: Upload Windows Portable Artifact
+        if: matrix.platform == 'windows'
+        uses: actions/upload-artifact@v4
+        with:
+          name: WildfireVideoEditor-Windows-Portable
+          path: WildfireVideoEditor-Windows-Portable.zip
