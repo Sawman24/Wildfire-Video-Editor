@@ -1,84 +1,81 @@
-# 🔥 Wildfire Video Editor
+# Wildfire Video Editor
 
-A high-performance, professional, native **Non-Linear Video Editor (NLE)** built from the ground up in **C++20**, **Qt 6**, **direct FFmpeg C APIs**, and **OpenGL/GLSL**. 
+A high-performance, native **Non-Linear Video Editing Workstation (NLE)** engineered in **C++20**, **Qt 6**, **direct FFmpeg C APIs**, and **OpenGL/GLSL**.
 
-Designed for speed, zero playback latency, and a clean, modern editing workflow without web/Electron overhead or gimmicky AI bloat.
+Designed for speed, zero-latency playback, and precision timeline workflows on macOS, Windows, and Linux.
 
 ---
 
-## ✨ Features & Architecture
+## Key Features
 
-### 🎬 Non-Linear Timeline & Precision Editing
-- **Multi-Track Layering**: Unlimited Video (`V1`, `V2`, ...) and Audio (`A1`, `A2`, ...) layer tracks.
-- **Track Controls**: Individual Track Mute (`M`), Solo (`S`), and Lock (`L`).
-- **Essential Tools**:
-  - **Selection Tool (<kbd>V</kbd>)**: Select, drag, and trim clip boundaries.
-  - **Razor Tool (<kbd>C</kbd>)**: Precision cutting directly on the timeline canvas.
+### Timeline & Non-Linear Editing
+- **Multi-Track Layering**: Unlimited Video (`V1`, `V2`, ...) and Audio (`A1`, `A2`, ...) tracks.
+- **Track State Controls**: Individual Track Mute (`M`), Solo (`S`), and Lock (`L`).
+- **Precision Edit Tools**:
+  - **Selection Tool (<kbd>V</kbd>)**: Select, reposition, and trim clip head/tail handles.
+  - **Razor Tool (<kbd>C</kbd>)**: Interactive sample-accurate cuts directly on the canvas.
   - **Split at Playhead (<kbd>⌘B</kbd> / <kbd>Ctrl+B</kbd>)**.
-  - **Copy (<kbd>⌘C</kbd>) / Paste (<kbd>⌘V</kbd>) / Duplicate (<kbd>⌘D</kbd>) / Delete (<kbd>⌫</kbd>)**.
-  - **Mark In (<kbd>I</kbd>) & Mark Out (<kbd>O</kbd>)** range selector.
+  - **Standard Editing Operations**: Copy (<kbd>⌘C</kbd>), Paste (<kbd>⌘V</kbd>), Duplicate (<kbd>⌘D</kbd>), and Delete (<kbd>⌫</kbd>).
+  - **In / Out Point Range Marking (<kbd>I</kbd>, <kbd>O</kbd>, <kbd>Alt+X</kbd>)**.
   - **Timeline Markers (<kbd>M</kbd>)**.
   - **Magnetic Snapping (<kbd>N</kbd>)**.
-  - **Selective / On-Demand Linked Editing (<kbd>⌘L</kbd> / <kbd>⌘⇧L</kbd>)**: Edit video and audio tracks completely independently by default, or multi-select/link them together when needed.
+  - **Independent Track Editing & Selective Linking (<kbd>⌘L</kbd> / <kbd>⌘⇧L</kbd>)**: Edit video and audio tracks independently by default, or multi-select and link them together on demand.
 
-### 🔄 Undo / Redo Command History (<kbd>⌘Z</kbd> / <kbd>⌘⇧Z</kbd>)
-- Native `QUndoStack` state snapshots for zero-latency undoing and redoing of all cuts, trims, moves, property tweaks, track additions, and deletions.
+### History & Command Management
+- **Full Undo / Redo Stack (<kbd>⌘Z</kbd> / <kbd>⌘⇧Z</kbd>)**: Native `QUndoStack` state snapshot architecture for instantaneous undo and redo across all timeline manipulations.
 
-### 🎞️ Transitions & Audio Crossfades
-- **Fade In / Fade Out**: Duration controls (0.0s – 3.0s) with multiple transition types:
+### Transitions & Crossfades
+- **Fade In / Fade Out**: Duration controls (0.0s – 3.0s) with multiple transition curves:
   - *Cross Dissolve*
   - *Dip to Black*
   - *Dip to White*
-- **Visual Indicators**: Real-time dog-ear corner badges on timeline clips.
-- **Real-Time Rendering**: Evaluated in GPU fragment shaders and baked during export.
+- **Visual Canvas Feedback**: Dynamic corner dog-ear badges rendered directly on timeline clips.
+- **Hardware Acceleration**: Evaluated in real-time GLSL fragment shaders and baked during export.
 
-### 📈 Motion & Keyframing Presets
-- 1-click cinematic camera motion presets in the Clip Inspector:
-  - **Zoom In**: Smooth dynamic camera push-in (`1.0x` $\rightarrow$ `1.35x`).
+### Motion & Keyframe Animation
+- **One-Click Motion Presets**:
+  - **Zoom In**: Smooth camera push-in (`1.0x` $\rightarrow$ `1.35x`).
   - **Zoom Out**: Smooth camera pull-back (`1.35x` $\rightarrow$ `1.0x`).
-  - **Pan Left → Right**: Horizontal tracking shot.
-  - **Ken Burns**: Combined slow diagonal pan & zoom.
-  - **Custom Timestamp Keyframing**: Smooth S-curve Bézier ease interpolation for position, scale, rotation, and opacity.
+  - **Pan Left → Right**: Smooth horizontal tracking motion.
+  - **Ken Burns**: Combined diagonal pan and zoom.
+  - **Custom Timestamp Keyframing**: S-curve Bézier ease interpolation for position, scale, rotation, and opacity.
 
-### ⏩ Per-Clip Speed Retiming & Reverse Playback
+### Speed Retiming & Direction
 - **Speed Presets**: `0.25x Slow`, `0.5x Slow`, `1.0x Normal`, `2.0x Fast`, `4.0x Fast`.
-- **Custom Speed Slider**: Smooth retiming with automatic clip timeline resizing.
-- **Reverse Playback**: Reverses video & audio playback direction.
+- **Continuous Retiming**: Dynamic slider adjustments with automatic clip duration recalculation on the timeline canvas.
+- **Reverse Playback**: Bidirectional playback for video and audio.
 
-### 🎚️ Real-Time 48kHz Audio Engine & Dual Stereo VU Meters
-- **Direct FFmpeg Audio Stream Decoding**: Decodes compressed audio streams and resamples to 48,000 Hz 32-bit Float Stereo PCM using `libswresample`.
-- **Low-Latency System Output**: Powered by `QAudioSink`.
+### 48 kHz Audio Engine & Stereo VU Monitoring
+- **Direct FFmpeg Stream Decoding**: Real-time packet decoding and 48,000 Hz 32-bit Float Stereo PCM resampling via `libswresample`.
+- **Low-Latency System Output**: Hardware speaker playback via `QAudioSink`.
 - **Ballistic RMS Stereo VU Meters**: True output decibel levels with peak hold indicators.
-- **Clip Audio Controls**: Gain volume ($\pm 12\text{ dB}$) and stereo Pan ($-1.0$ to $+1.0$).
+- **Per-Clip Audio Adjustments**: Master gain volume ($\pm 12\text{ dB}$) and stereo Pan ($-1.0$ to $+1.0$).
 
-### 🎨 Real-Time Inspector & Primary Color Grading
+### Real-Time Inspector & Primary Color Grading
 - **2D Affine Transforms**: Position X/Y, Uniform Scale (10% to 400%), Rotation ($-180^\circ$ to $+180^\circ$), and Opacity (0% to 100%).
-- **Primary Color Grading**:
+- **Primary Color Grading Controls**:
   - Exposure ($\pm 1.0\text{ EV}$)
   - Contrast ($0.0$ to $2.0$)
   - Rec.709 Luma-Preserving Saturation ($0.0$ to $2.0$)
   - Color Temperature (Cool/Warm)
   - Color Tint (Green/Magenta)
 
-### 📱 Multi-Format & Mobile Export Engine
-- **Hardware-Accelerated Encoding**: MP4 (H.264), MOV (Apple ProRes), MKV (HEVC/H.265), and WebM (VP9).
-- **Audio Stream Encoding**: High-fidelity AAC / Opus audio muxing.
-- **Form Factors & Aspect Ratio Presets**:
-  - **9:16 Vertical HD**: `1080 × 1920` (TikTok, Instagram Reels, YouTube Shorts)
-  - **9:16 Mobile Lite**: `720 × 1280`
-  - **9:16 4K Vertical UHD**: `2160 × 3840`
-  - **1:1 Square**: `1080 × 1080` (Instagram / Social Posts)
-  - **4:5 Portrait**: `1080 × 1350` (Instagram Feed)
-  - **16:9 Widescreen**: `1920 × 1080` Full HD, `3840 × 2160` 4K UHD, `1280 × 720` HD
-  - **21:9 UltraWide**: `2560 × 1080` Cinema
-  - **4:3 Classic**: `1440 × 1080`
+### Multi-Format & Mobile Export Pipeline
+- **Supported Codecs & Containers**: MP4 (H.264), MOV (Apple ProRes), MKV (HEVC/H.265), and WebM (VP9) with AAC / Opus audio muxing.
+- **Aspect Ratio & Resolution Presets**:
+  - **Vertical / Mobile (9:16)**: `1080 × 1920` (TikTok, Reels, Shorts), `720 × 1280` (Lite), `2160 × 3840` (4K)
+  - **Square (1:1)**: `1080 × 1080` (Social Posts)
+  - **Portrait (4:5)**: `1080 × 1350` (Social Feeds)
+  - **Widescreen (16:9)**: `1920 × 1080` (Full HD), `3840 × 2160` (4K UHD), `1280 × 720` (HD)
+  - **Cinematic (21:9)**: `2560 × 1080` (UltraWide)
+  - **Classic (4:3)**: `1440 × 1080`
 
-### 💾 Project Persistence
-- Save and load projects via lightweight `.wildfire` JSON project files.
+### Project Persistence
+- Save and load complete project states via structured `.wildfire` JSON project files.
 
 ---
 
-## ⌨️ Keyboard Shortcuts Reference
+## Keyboard Shortcuts
 
 | Shortcut | Action |
 | :--- | :--- |
@@ -95,58 +92,70 @@ Designed for speed, zero playback latency, and a clean, modern editing workflow 
 | <kbd>⌘Z</kbd> / <kbd>Ctrl+Z</kbd> | Undo |
 | <kbd>⌘⇧Z</kbd> / <kbd>Ctrl+Y</kbd> | Redo |
 | <kbd>⌘L</kbd> / <kbd>Ctrl+L</kbd> | Link / Unlink Selected Clips |
-| <kbd>⌘⇧L</kbd> / <kbd>Ctrl+Shift+L</kbd> | Toggle Linked Selection |
+| <kbd>⌘⇧L</kbd> / <kbd>Ctrl+Shift+L</kbd> | Toggle Linked Selection Mode |
 | <kbd>N</kbd> | Toggle Magnetic Snapping |
 | <kbd>I</kbd> | Mark In Point |
 | <kbd>O</kbd> | Mark Out Point |
 | <kbd>Alt+X</kbd> | Clear In/Out Points |
 | <kbd>M</kbd> | Add Timeline Marker |
-| <kbd>W</kbd> | Insert Media Pool Item at Playhead |
-| <kbd>⌘I</kbd> / <kbd>Ctrl+I</kbd> | Import Media |
+| <kbd>W</kbd> | Insert Media Pool Clip at Playhead |
+| <kbd>⌘I</kbd> / <kbd>Ctrl+I</kbd> | Import Media Files |
 | <kbd>⌘E</kbd> / <kbd>Ctrl+E</kbd> | Export Video |
 | <kbd>⌘S</kbd> / <kbd>Ctrl+S</kbd> | Save Project |
-| <kbd>⌘⇧S</kbd> | Save Project As |
+| <kbd>⌘⇧S</kbd> / <kbd>Ctrl+Shift+S</kbd> | Save Project As |
 | <kbd>⌘O</kbd> / <kbd>Ctrl+O</kbd> | Open Project |
 | <kbd>⌘N</kbd> / <kbd>Ctrl+N</kbd> | New Project |
 
 ---
 
-## 🛠️ Building from Source
+## Building from Source
 
 ### Prerequisites
-- **C++20 Compiler** (Clang 15+, GCC 12+, MSVC 2022+)
-- **CMake 3.22+**
-- **Qt 6** (`Core`, `Gui`, `Widgets`, `OpenGL`, `OpenGLWidgets`, `Multimedia`)
-- **FFmpeg 6+ / 7+** (`libavformat`, `libavcodec`, `libavutil`, `libswscale`, `libswresample`)
+- **C++20 Compiler**: Clang 15+, GCC 12+, or MSVC 2022+
+- **CMake**: Version 3.22 or higher
+- **Qt 6**: `Core`, `Gui`, `Widgets`, `OpenGL`, `OpenGLWidgets`, `Multimedia`
+- **FFmpeg**: `libavformat`, `libavcodec`, `libswscale`, `libswresample`, `libavutil`
 
-### macOS Build Instructions
-
+### macOS
 ```bash
-# 1. Install dependencies via Homebrew
+# Install dependencies via Homebrew
 brew install qt@6 ffmpeg cmake
 
-# 2. Configure and build
+# Configure and compile
 cmake -B build -S . \
   -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_PREFIX_PATH="/opt/homebrew/opt/qt;/opt/homebrew/opt/ffmpeg"
 
 cmake --build build --config Release --parallel
 
-# 3. (Optional) Bundle into standalone distributable macOS App
+# (Optional) Create standalone macOS App Bundle
 python3 bundle_mac.py
 ```
 
-### Linux Build Instructions
-
+### Linux (Ubuntu / Debian)
 ```bash
-# Ubuntu / Debian
-sudo apt-get install build-essential cmake qt6-base-dev qt6-multimedia-dev libavformat-dev libavcodec-dev libswscale-dev libswresample-dev libavutil-dev
+# Install development packages
+sudo apt-get update
+sudo apt-get install -y build-essential cmake pkg-config \
+  qt6-base-dev qt6-multimedia-dev libgl1-mesa-dev \
+  libavformat-dev libavcodec-dev libswscale-dev libswresample-dev libavutil-dev
 
+# Configure and compile
 cmake -B build -S . -DCMAKE_BUILD_TYPE=Release
 cmake --build build --parallel
 ```
 
+### Windows (MSVC)
+```powershell
+# Install FFmpeg via vcpkg
+vcpkg install ffmpeg[avcodec,avformat,swscale,swresample,avutil]:x64-windows
+
+# Configure and compile
+cmake -B build -S . -DCMAKE_BUILD_TYPE=Release -DCMAKE_TOOLCHAIN_FILE="C:/vcpkg/scripts/buildsystems/vcpkg.cmake"
+cmake --build build --config Release --parallel
+```
+
 ---
 
-## 📜 License
-MIT License. Created by [Sawman24](https://github.com/Sawman24).
+## License
+MIT License. Developed by [Sawman24](https://github.com/Sawman24).
