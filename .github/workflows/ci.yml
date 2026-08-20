@@ -3,10 +3,18 @@ name: Build & Release Multiplatform Workstation
 on:
   push:
     branches: [ main ]
-    tags: [ 'v*' ]
   workflow_dispatch:
-  pull_request:
-    branches: [ main ]
+    inputs:
+      create_release:
+        description: 'Create an official public GitHub Release?'
+        required: true
+        type: boolean
+        default: false
+      release_version:
+        description: 'Release Tag & Name (e.g. v1.0.0)'
+        required: false
+        default: 'v1.0.0'
+        type: string
 
 permissions:
   contents: write
@@ -157,3 +165,33 @@ jobs:
         with:
           name: WildfireVideoEditor-Windows-Portable
           path: WildfireVideoEditor-Windows-Portable.zip
+
+  # -----------------------------------------------------------------------
+  # Manual On-Demand Release Publisher (Triggered by user)
+  # -----------------------------------------------------------------------
+  release:
+    name: Publish Official GitHub Release
+    if: github.event_name == 'workflow_dispatch' && inputs.create_release == true
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download all compiled packages
+        uses: actions/download-artifact@v4
+        with:
+          path: release_assets
+          merge-multiple: true
+
+      - name: Create & Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.release_version }}
+          name: Wildfire Video Editor ${{ inputs.release_version }}
+          files: |
+            release_assets/WildfireVideoEditor-Windows-Portable.zip
+            release_assets/WildfireVideoEditor-macOS-Portable.zip
+            release_assets/WildfireVideoEditor-Linux.tar.gz
+          draft: false
+          prerelease: false
+          generate_release_notes: true
