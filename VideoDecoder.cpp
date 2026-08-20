@@ -1,0 +1,325 @@
+#include "VideoDecoder.h"
+#include <QDebug>
+#include <algorithm>
+#include <cmath>
+
+StreamDecoderContext::~StreamDecoderContext() {
+    cleanup();
+}
+
+void StreamDecoderContext::cleanup() {
+    if (swsCtx) {
+        sws_freeContext(swsCtx);
+        swsCtx = nullptr;
+    }
+    if (rgbaBuffer) {
+        av_freep(&rgbaBuffer);
+    }
+    if (rgbaFrame) {
+        av_frame_free(&rgbaFrame);
+    }
+    if (rawFrame) {
+        av_frame_free(&rawFrame);
+    }
+    if (packet) {
+        av_packet_free(&packet);
+    }
+    if (codecCtx) {
+        avcodec_free_context(&codecCtx);
+    }
+    if (formatCtx) {
+        avformat_close_input(&formatCtx);
+    }
+    videoStreamIdx = -1;
+    currentPts = -1.0;
+}
+
+VideoDecoder::VideoDecoder(QObject *parent)
+    : QObject(parent)
+{
+    qRegisterMetaType<QImage>("QImage");
+}
+
+VideoDecoder::~VideoDecoder() {
+    closeMedia();
+}
+
+void VideoDecoder::closeMedia() {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_frameBuffer.clear();
+    m_contextCache.clear();
+    m_activeFilePath.clear();
+}
+
+bool VideoDecoder::openMedia(const QString &filePath) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    StreamDecoderContext *ctx = getOrCreateContext(filePath);
+    if (!ctx) return false;
+
+    m_activeFilePath = filePath;
+    emit mediaLoaded(ctx->duration, ctx->width, ctx->height, ctx->fps, ctx->codecName);
+    return true;
+}
+
+bool VideoDecoder::getMediaInfo(const QString &filePath, double &duration, int &width, int &height, double &fps, QString &codecName) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    StreamDecoderContext *ctx = getOrCreateContext(filePath);
+    if (!ctx) return false;
+
+    duration = ctx->duration;
+    width = ctx->width;
+    height = ctx->height;
+    fps = ctx->fps;
+    codecName = ctx->codecName;
+    return true;
+}
+
+StreamDecoderContext* VideoDecoder::getOrCreateContext(const QString &filePath) {
+    if (filePath.isEmpty()) return nullptr;
+
+    if (m_contextCache.contains(filePath)) {
+        return m_contextCache[filePath].get();
+    }
+
+    auto ctx = std::make_shared<StreamDecoderContext>();
+    ctx->filePath = filePath;
+
+    if (avformat_open_input(&ctx->formatCtx, filePath.toUtf8().constData(), nullptr, nullptr) != 0) {
+        emit errorOccurred(QString("Failed to open media file: %1").arg(filePath));
+        return nullptr;
+    }
+
+    if (avformat_find_stream_info(ctx->formatCtx, nullptr) < 0) {
+        emit errorOccurred("Failed to retrieve stream info.");
+        return nullptr;
+    }
+
+    ctx->videoStreamIdx = -1;
+    for (unsigned int i = 0; i < ctx->formatCtx->nb_streams; ++i) {
+        if (ctx->formatCtx->streams[i]->codecpar->codec_type == AVMEDIA_TYPE_VIDEO) {
+            ctx->videoStreamIdx = static_cast<int>(i);
+            break;
+        }
+    }
+
+    if (ctx->videoStreamIdx == -1) {
+        emit errorOccurred("No video stream found.");
+        return nullptr;
+    }
+
+    AVStream *stream = ctx->formatCtx->streams[ctx->videoStreamIdx];
+    ctx->timeBase = stream->time_base;
+
+    const AVCodec *codec = avcodec_find_decoder(stream->codecpar->codec_id);
+    if (!codec) {
+        emit errorOccurred("Unsupported video codec.");
+        return nullptr;
+    }
+
+    ctx->codecName = QString::fromUtf8(codec->name);
+    ctx->codecCtx = avcodec_alloc_context3(codec);
+    if (!ctx->codecCtx) return nullptr;
+
+    if (avcodec_parameters_to_context(ctx->codecCtx, stream->codecpar) < 0) {
+        return nullptr;
+    }
+
+    ctx->codecCtx->thread_count = 0;
+    if (codec->capabilities & AV_CODEC_CAP_FRAME_THREADS) {
+        ctx->codecCtx->thread_type = FF_THREAD_FRAME;
+    } else if (codec->capabilities & AV_CODEC_CAP_SLICE_THREADS) {
+        ctx->codecCtx->thread_type = FF_THREAD_SLICE;
+    }
+
+    if (avcodec_open2(ctx->codecCtx, codec, nullptr) < 0) {
+        emit errorOccurred("Failed to open video decoder.");
+        return nullptr;
+    }
+
+    ctx->width = ctx->codecCtx->width;
+    ctx->height = ctx->codecCtx->height;
+
+    if (stream->avg_frame_rate.den > 0 && stream->avg_frame_rate.num > 0) {
+        ctx->fps = av_q2d(stream->avg_frame_rate);
+    } else if (stream->r_frame_rate.den > 0 && stream->r_frame_rate.num > 0) {
+        ctx->fps = av_q2d(stream->r_frame_rate);
+    } else {
+        ctx->fps = 30.0;
+    }
+
+    if (ctx->formatCtx->duration != AV_NOPTS_VALUE) {
+        ctx->duration = static_cast<double>(ctx->formatCtx->duration) / AV_TIME_BASE;
+    } else if (stream->duration != AV_NOPTS_VALUE) {
+        ctx->duration = static_cast<double>(stream->duration) * av_q2d(ctx->timeBase);
+    } else {
+        ctx->duration = 0.0;
+    }
+
+    ctx->rawFrame = av_frame_alloc();
+    ctx->rgbaFrame = av_frame_alloc();
+    ctx->packet = av_packet_alloc();
+
+    int bufferSize = av_image_get_buffer_size(AV_PIX_FMT_RGBA, ctx->width, ctx->height, 1);
+    ctx->rgbaBuffer = static_cast<uint8_t *>(av_malloc(bufferSize * sizeof(uint8_t)));
+    av_image_fill_arrays(ctx->rgbaFrame->data, ctx->rgbaFrame->linesize, ctx->rgbaBuffer,
+                         AV_PIX_FMT_RGBA, ctx->width, ctx->height, 1);
+
+    ctx->swsCtx = sws_getContext(
+        ctx->width, ctx->height, ctx->codecCtx->pix_fmt,
+        ctx->width, ctx->height, AV_PIX_FMT_RGBA,
+        SWS_FAST_BILINEAR, nullptr, nullptr, nullptr
+    );
+
+    m_contextCache[filePath] = ctx;
+    return ctx.get();
+}
+
+bool VideoDecoder::requestFrame(const QString &filePath, double sourceTimestampSec) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+
+    // 1. Instant Cache Hit Check
+    double frameTolerance = 0.05;
+    for (const auto &cached : m_frameBuffer) {
+        if (cached.filePath == filePath && std::abs(cached.pts - sourceTimestampSec) <= frameTolerance) {
+            emit frameReady(cached.image, cached.pts);
+            return true;
+        }
+    }
+
+    StreamDecoderContext *ctx = getOrCreateContext(filePath);
+    if (!ctx) return false;
+
+    return decodeFrameInternal(ctx, sourceTimestampSec);
+}
+
+void VideoDecoder::prefetch(const QString &filePath, double sourceTimestampSec) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+
+    double frameTolerance = 0.05;
+    for (const auto &cached : m_frameBuffer) {
+        if (cached.filePath == filePath && std::abs(cached.pts - sourceTimestampSec) <= frameTolerance) {
+            return;
+        }
+    }
+
+    StreamDecoderContext *ctx = getOrCreateContext(filePath);
+    if (!ctx) return;
+
+    decodeFrameInternal(ctx, sourceTimestampSec);
+}
+
+bool VideoDecoder::decodeFrameInternal(StreamDecoderContext *ctx, double targetTimestampSec) {
+    if (!ctx || !ctx->formatCtx || !ctx->codecCtx) return false;
+
+    targetTimestampSec = std::clamp(targetTimestampSec, 0.0, ctx->duration > 0.0 ? ctx->duration : targetTimestampSec);
+
+    double frameDuration = (ctx->fps > 0.0) ? (1.0 / ctx->fps) : (1.0 / 30.0);
+    
+    bool isSequential = (ctx->currentPts >= 0.0 && 
+                         targetTimestampSec >= ctx->currentPts - (frameDuration * 1.5) && 
+                         targetTimestampSec <= ctx->currentPts + 1.2);
+
+    if (!isSequential) {
+        int64_t targetPts = static_cast<int64_t>(targetTimestampSec / av_q2d(ctx->timeBase));
+        if (av_seek_frame(ctx->formatCtx, ctx->videoStreamIdx, targetPts, AVSEEK_FLAG_BACKWARD) >= 0) {
+            avcodec_flush_buffers(ctx->codecCtx);
+            ctx->currentPts = -1.0;
+        }
+    }
+
+    int attempts = 80;
+    while (attempts-- > 0) {
+        int res = avcodec_receive_frame(ctx->codecCtx, ctx->rawFrame);
+        if (res == 0) {
+            int64_t pts = ctx->rawFrame->best_effort_timestamp;
+            if (pts == AV_NOPTS_VALUE) pts = ctx->rawFrame->pts;
+            double currentSec = (pts != AV_NOPTS_VALUE) ? (pts * av_q2d(ctx->timeBase)) : targetTimestampSec;
+            ctx->currentPts = currentSec;
+
+            sws_scale(
+                ctx->swsCtx,
+                static_cast<const uint8_t *const *>(ctx->rawFrame->data),
+                ctx->rawFrame->linesize,
+                0,
+                ctx->height,
+                ctx->rgbaFrame->data,
+                ctx->rgbaFrame->linesize
+            );
+
+            QImage image(ctx->rgbaFrame->data[0], ctx->width, ctx->height, ctx->rgbaFrame->linesize[0], QImage::Format_RGBA8888);
+            QImage imgCopy = image.copy();
+
+            m_frameBuffer.push_back({imgCopy, currentSec, ctx->filePath});
+            if (m_frameBuffer.size() > MAX_BUFFERED_FRAMES) {
+                m_frameBuffer.pop_front();
+            }
+
+            if (currentSec >= targetTimestampSec - (frameDuration * 0.75) || isSequential) {
+                emit frameReady(imgCopy, targetTimestampSec);
+                return true;
+            }
+        } else if (res == AVERROR(EAGAIN)) {
+            int readRes = av_read_frame(ctx->formatCtx, ctx->packet);
+            if (readRes < 0) {
+                avcodec_send_packet(ctx->codecCtx, nullptr);
+                if (readRes == AVERROR_EOF) break;
+                continue;
+            }
+
+            if (ctx->packet->stream_index == ctx->videoStreamIdx) {
+                if (avcodec_send_packet(ctx->codecCtx, ctx->packet) < 0) {
+                    av_packet_unref(ctx->packet);
+                    break;
+                }
+            }
+            av_packet_unref(ctx->packet);
+        } else {
+            break;
+        }
+    }
+
+    return false;
+}
+
+bool VideoDecoder::isOpen() const {
+    return !m_activeFilePath.isEmpty() && m_contextCache.contains(m_activeFilePath);
+}
+
+double VideoDecoder::duration() const {
+    if (m_contextCache.contains(m_activeFilePath)) {
+        return m_contextCache[m_activeFilePath]->duration;
+    }
+    return 0.0;
+}
+
+int VideoDecoder::width() const {
+    if (m_contextCache.contains(m_activeFilePath)) {
+        return m_contextCache[m_activeFilePath]->width;
+    }
+    return 0;
+}
+
+int VideoDecoder::height() const {
+    if (m_contextCache.contains(m_activeFilePath)) {
+        return m_contextCache[m_activeFilePath]->height;
+    }
+    return 0;
+}
+
+double VideoDecoder::fps() const {
+    if (m_contextCache.contains(m_activeFilePath)) {
+        return m_contextCache[m_activeFilePath]->fps;
+    }
+    return 30.0;
+}
+
+QString VideoDecoder::codecName() const {
+    if (m_contextCache.contains(m_activeFilePath)) {
+        return m_contextCache[m_activeFilePath]->codecName;
+    }
+    return QString();
+}
+
+QString VideoDecoder::filePath() const {
+    return m_activeFilePath;
+}

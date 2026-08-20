@@ -1,0 +1,32 @@
+# Build artifacts
+build/
+bin/
+out/
+*.o
+*.a
+*.dylib
+*.so
+*.dll
+*.exe
+*.app
+*.zip
+*.tar.gz
+
+# IDE and Editor files
+.DS_Store
+.idea/
+.vscode/
+*.user
+*.user.*
+CMakeSettings.json
+
+# Qt / CMake generated files
+CMakeCache.txt
+CMakeFiles/
+Makefile
+cmake_install.cmake
+*.moc
+moc_*.cpp
+qrc_*.cpp
+ui_*.h
+*.autogen/
