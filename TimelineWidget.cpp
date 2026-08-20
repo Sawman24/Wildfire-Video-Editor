@@ -24,6 +24,50 @@ TimelineWidget::TimelineWidget(QWidget *parent)
     m_tracks.push_back({1, "Video 1", "V1", false, false, false, false});
     m_tracks.push_back({2, "Audio 1", "A1", true,  false, false, false});
     m_tracks.push_back({3, "Audio 2", "A2", true,  false, false, false});
+
+    // Horizontal Scrollbar
+    m_hScrollBar = new QScrollBar(Qt::Horizontal, this);
+    m_hScrollBar->setStyleSheet(
+        "QScrollBar:horizontal { height: 12px; background: #111215; margin: 0px; border-top: 1px solid #23252d; }"
+        "QScrollBar::handle:horizontal { background: #374151; min-width: 40px; border-radius: 3px; margin: 2px 1px; }"
+        "QScrollBar::handle:horizontal:hover { background: #4b5563; }"
+        "QScrollBar::handle:horizontal:pressed { background: #3b82f6; }"
+        "QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal { width: 0px; height: 0px; }"
+        "QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal { background: transparent; }"
+    );
+    connect(m_hScrollBar, &QScrollBar::valueChanged, this, [this](int value) {
+        m_scrollOffsetX = value;
+        update();
+    });
+}
+
+double TimelineWidget::getMaxScrollOffset() const {
+    double maxTime = m_durationSec;
+    for (const auto &c : m_clips) {
+        maxTime = std::max(maxTime, c.startTimeSec + c.durationSec + 5.0);
+    }
+    int totalPixelWidth = static_cast<int>(maxTime * m_pixelsPerSec);
+    int visibleWidth = std::max(10, width() - HEADER_WIDTH);
+    return std::max(0.0, static_cast<double>(totalPixelWidth - visibleWidth + 300));
+}
+
+void TimelineWidget::updateScrollRange() {
+    if (!m_hScrollBar) return;
+    int maxScroll = static_cast<int>(getMaxScrollOffset());
+    int visibleWidth = std::max(10, width() - HEADER_WIDTH);
+    m_hScrollBar->blockSignals(true);
+    m_hScrollBar->setRange(0, maxScroll);
+    m_hScrollBar->setPageStep(visibleWidth);
+    m_hScrollBar->setValue(static_cast<int>(m_scrollOffsetX));
+    m_hScrollBar->blockSignals(false);
+}
+
+void TimelineWidget::resizeEvent(QResizeEvent *event) {
+    QWidget::resizeEvent(event);
+    if (m_hScrollBar) {
+        m_hScrollBar->setGeometry(HEADER_WIDTH, height() - SCROLLBAR_HEIGHT, width() - HEADER_WIDTH, SCROLLBAR_HEIGHT);
+    }
+    updateScrollRange();
 }
 
 void TimelineWidget::setPlayheadPosition(double seconds) {
@@ -33,6 +77,7 @@ void TimelineWidget::setPlayheadPosition(double seconds) {
 
 void TimelineWidget::setDuration(double seconds) {
     m_durationSec = std::max(1.0, seconds);
+    updateScrollRange();
     update();
 }
 
@@ -56,6 +101,7 @@ int TimelineWidget::addClip(const TimelineClip &clip) {
     }
 
     m_clips.push_back(newClip);
+    updateScrollRange();
     emit timelineModified();
     update();
     return newClip.id;
@@ -71,6 +117,7 @@ void TimelineWidget::removeClip(int clipId) {
     if (m_selectedClipId == clipId) {
         m_selectedClipId = -1;
     }
+    updateScrollRange();
     emit clipDeleted(clipId);
     emit timelineModified();
     update();
@@ -83,12 +130,15 @@ void TimelineWidget::clearTimeline() {
     m_inPointSec = -1.0;
     m_outPointSec = -1.0;
     m_markers.clear();
+    m_scrollOffsetX = 0.0;
+    updateScrollRange();
     emit timelineModified();
     update();
 }
 
 void TimelineWidget::setZoomFactor(double pixelsPerSecond) {
     m_pixelsPerSec = std::clamp(pixelsPerSecond, 10.0, 400.0);
+    updateScrollRange();
     update();
 }
 
@@ -404,6 +454,7 @@ void TimelineWidget::restoreSnapshot(const QVector<TimelineClip> &clips, const Q
             m_selectedClipIds.clear();
         }
     }
+    updateScrollRange();
     emit timelineModified();
     update();
 }
@@ -970,6 +1021,15 @@ void TimelineWidget::mousePressEvent(QMouseEvent *event) {
     m_dragStartPos = event->position();
     m_currentMousePos = event->position();
 
+    // Middle Mouse or Alt+LeftClick -> Pan Timeline Canvas
+    if (event->button() == Qt::MiddleButton || (event->button() == Qt::LeftButton && (event->modifiers() & Qt::AltModifier))) {
+        m_dragMode = DragMode::Panning;
+        m_panStartPos = event->position();
+        m_panStartOffset = m_scrollOffsetX;
+        setCursor(Qt::ClosedHandCursor);
+        return;
+    }
+
     if (event->button() == Qt::LeftButton) {
         // 1. Header track button clicks (Mute, Solo, Lock)
         if (event->position().x() < HEADER_WIDTH && event->position().y() > RULER_HEIGHT) {
@@ -1066,6 +1126,16 @@ void TimelineWidget::mousePressEvent(QMouseEvent *event) {
 
 void TimelineWidget::mouseMoveEvent(QMouseEvent *event) {
     m_currentMousePos = event->position();
+
+    if (m_dragMode == DragMode::Panning) {
+        double deltaX = event->position().x() - m_panStartPos.x();
+        m_scrollOffsetX = std::clamp(m_panStartOffset - deltaX, 0.0, getMaxScrollOffset());
+        if (m_hScrollBar) {
+            m_hScrollBar->setValue(static_cast<int>(m_scrollOffsetX));
+        }
+        update();
+        return;
+    }
 
     if (m_dragMode == DragMode::None) {
         if (m_activeTool == EditTool::Razor) {
@@ -1194,14 +1264,13 @@ void TimelineWidget::mouseReleaseEvent(QMouseEvent *event) {
     } else {
         setCursor(Qt::ArrowCursor);
     }
+    updateScrollRange();
     update();
 }
 
 void TimelineWidget::wheelEvent(QWheelEvent *event) {
-    if (event->modifiers() & Qt::ShiftModifier) {
-        m_scrollOffsetX = std::max(0.0, m_scrollOffsetX - event->angleDelta().y() * 0.8);
-        update();
-    } else {
+    // 1. Zoom with Ctrl / Cmd / Alt modifier
+    if (event->modifiers() & (Qt::ControlModifier | Qt::MetaModifier | Qt::AltModifier)) {
         double numDegrees = event->angleDelta().y() / 8.0;
         double numSteps = numDegrees / 15.0;
         double factor = std::pow(1.12, numSteps);
@@ -1212,8 +1281,27 @@ void TimelineWidget::wheelEvent(QWheelEvent *event) {
         m_pixelsPerSec = newPixelsPerSec;
         double newCursorPx = timeToPixel(cursorTime);
         m_scrollOffsetX += (newCursorPx - event->position().x());
-        m_scrollOffsetX = std::max(0.0, m_scrollOffsetX);
+        m_scrollOffsetX = std::clamp(m_scrollOffsetX, 0.0, getMaxScrollOffset());
 
+        updateScrollRange();
+        update();
+    } else {
+        // 2. Horizontal & Vertical Scroll (Trackpad 2-finger swipe or standard mouse wheel)
+        double deltaX = 0.0;
+        if (event->pixelDelta().x() != 0) {
+            deltaX = -event->pixelDelta().x();
+        } else if (event->angleDelta().x() != 0) {
+            deltaX = -event->angleDelta().x() * 0.8;
+        } else if (event->pixelDelta().y() != 0) {
+            deltaX = -event->pixelDelta().y();
+        } else if (event->angleDelta().y() != 0) {
+            deltaX = -event->angleDelta().y() * 0.8;
+        }
+
+        m_scrollOffsetX = std::clamp(m_scrollOffsetX + deltaX, 0.0, getMaxScrollOffset());
+        if (m_hScrollBar) {
+            m_hScrollBar->setValue(static_cast<int>(m_scrollOffsetX));
+        }
         update();
     }
     event->accept();
@@ -1281,9 +1369,4 @@ void TimelineWidget::dropEvent(QDropEvent *event) {
 
         event->acceptProposedAction();
     }
-}
-
-void TimelineWidget::resizeEvent(QResizeEvent *event) {
-    QWidget::resizeEvent(event);
-    update();
 }

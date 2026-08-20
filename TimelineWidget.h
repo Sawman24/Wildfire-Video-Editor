@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QWidget>
+#include <QScrollBar>
 #include <QVector>
 #include <QString>
 #include <QColor>
@@ -249,12 +250,16 @@ private:
     [[nodiscard]] double applySnapping(double targetTimeSec, double thresholdPx = 10.0) const;
     [[nodiscard]] QString formatTimecode(double seconds, bool includeFrames = true) const;
 
+    void updateScrollRange();
+    [[nodiscard]] double getMaxScrollOffset() const;
+
     // Timeline Configuration Constants
     static constexpr int RULER_HEIGHT = 28;
     static constexpr int TRACK_HEIGHT = 56;
     static constexpr int HEADER_WIDTH = 130;
     static constexpr int TRACK_GAP = 3;
     static constexpr int TRIM_HANDLE_WIDTH = 8;
+    static constexpr int SCROLLBAR_HEIGHT = 12;
 
     QVector<TimelineTrack>  m_tracks;
     QVector<TimelineClip>   m_clips;
@@ -264,6 +269,8 @@ private:
     double m_playheadSec = 0.0;
     double m_pixelsPerSec = 50.0;
     double m_scrollOffsetX = 0.0;
+
+    QScrollBar *m_hScrollBar = nullptr;
 
     double m_inPointSec = -1.0;
     double m_outPointSec = -1.0;
@@ -283,12 +290,15 @@ private:
         Scrubbing,
         MovingClip,
         TrimStart,
-        TrimEnd
+        TrimEnd,
+        Panning
     };
 
     DragMode m_dragMode = DragMode::None;
     QPointF  m_dragStartPos;
     QPointF  m_currentMousePos;
+    QPointF  m_panStartPos;
+    double   m_panStartOffset = 0.0;
     double   m_clipDragStartTime = 0.0;
     double   m_clipDragStartDuration = 0.0;
     double   m_clipDragStartOffset = 0.0;
