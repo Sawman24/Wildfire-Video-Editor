@@ -26,16 +26,26 @@ jobs:
         uses: actions/checkout@v4
 
       # -----------------------------------------------------------------------
-      # macOS Setup
+      # macOS Setup & Build
       # -----------------------------------------------------------------------
       - name: Install macOS Dependencies
         if: matrix.platform == 'macos'
         run: |
           brew install qt@6 ffmpeg cmake ninja
-          echo "CMAKE_PREFIX_PATH=/opt/homebrew/opt/qt;/opt/homebrew/opt/ffmpeg" >> $GITHUB_ENV
+
+      - name: Configure CMake (macOS)
+        if: matrix.platform == 'macos'
+        run: |
+          cmake -B build -S . \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_PREFIX_PATH="/opt/homebrew/opt/qt;/opt/homebrew/opt/ffmpeg;/opt/homebrew;/usr/local"
+
+      - name: Build (macOS)
+        if: matrix.platform == 'macos'
+        run: cmake --build build --config Release --parallel
 
       # -----------------------------------------------------------------------
-      # Linux Setup
+      # Linux Setup & Build
       # -----------------------------------------------------------------------
       - name: Install Linux Dependencies
         if: matrix.platform == 'linux'
@@ -55,45 +65,39 @@ jobs:
             libswresample-dev \
             libavutil-dev
 
-      # -----------------------------------------------------------------------
-      # Windows Setup
-      # -----------------------------------------------------------------------
-      - name: Install Windows Dependencies via vcpkg
-        if: matrix.platform == 'windows'
+      - name: Configure CMake (Linux)
+        if: matrix.platform == 'linux'
         run: |
-          vcpkg install ffmpeg[avcodec,avformat,swscale,swresample,avutil]:x64-windows
+          cmake -B build -S . -DCMAKE_BUILD_TYPE=Release
 
-      - name: Setup Qt 6 on Windows
-        if: matrix.platform == 'windows'
-        uses: jurplel/install-qt-action@v3
-        with:
-          version: '6.6.*'
-          host: 'windows'
-          target: 'desktop'
-          arch: 'win64_msvc2019_64'
-          modules: 'qtmultimedia'
-
-      # -----------------------------------------------------------------------
-      # Configure & Build (macOS & Linux)
-      # -----------------------------------------------------------------------
-      - name: Configure CMake (macOS / Linux)
-        if: matrix.platform != 'windows'
-        run: |
-          cmake -B build -S . \
-            -DCMAKE_BUILD_TYPE=Release \
-            ${{ env.CMAKE_PREFIX_PATH && format('-DCMAKE_PREFIX_PATH="{0}"', env.CMAKE_PREFIX_PATH) || '' }}
-
-      - name: Build (macOS / Linux)
-        if: matrix.platform != 'windows'
+      - name: Build (Linux)
+        if: matrix.platform == 'linux'
         run: cmake --build build --config Release --parallel
 
       # -----------------------------------------------------------------------
-      # Configure & Build (Windows)
+      # Windows Setup & Build
       # -----------------------------------------------------------------------
+      - name: Install Qt 6 (Windows)
+        if: matrix.platform == 'windows'
+        run: |
+          python -m pip install --upgrade pip aqtinstall
+          python -m aqt install-qt windows desktop 6.6.3 win64_msvc2019_64 -m qtmultimedia
+          echo "C:/Qt/6.6.3/msvc2019_64/bin" >> $env:GITHUB_PATH
+          echo "CMAKE_PREFIX_PATH=C:/Qt/6.6.3/msvc2019_64" >> $env:GITHUB_ENV
+
+      - name: Install Prebuilt FFmpeg Shared & Dev (Windows)
+        if: matrix.platform == 'windows'
+        run: |
+          curl.exe -L -o ffmpeg-win64.zip https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl-shared.zip
+          tar -xf ffmpeg-win64.zip
+          $ffmpegFolder = (Get-ChildItem -Directory -Filter "ffmpeg-*" | Select-Object -First 1).FullName
+          echo "FFMPEG_DIR=$ffmpegFolder" >> $env:GITHUB_ENV
+          echo "$ffmpegFolder/bin" >> $env:GITHUB_PATH
+
       - name: Configure CMake (Windows)
         if: matrix.platform == 'windows'
         run: |
-          cmake -B build -S . -DCMAKE_BUILD_TYPE=Release -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake"
+          cmake -B build -S . -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="C:/Qt/6.6.3/msvc2019_64;$env:FFMPEG_DIR"
 
       - name: Build (Windows)
         if: matrix.platform == 'windows'

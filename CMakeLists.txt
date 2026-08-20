@@ -101,7 +101,7 @@ foreach(COMPONENT ${FFMPEG_COMPONENTS})
         )
 
         find_library(FFMPEG_${COMPONENT}_LIBRARY
-            NAMES ${COMPONENT}
+            NAMES ${COMPONENT} lib${COMPONENT} ${COMPONENT}.lib lib${COMPONENT}.lib
             HINTS
                 ${CMAKE_LIBRARY_PATH}
                 /opt/homebrew/lib
@@ -128,6 +128,11 @@ foreach(COMPONENT ${FFMPEG_COMPONENTS})
 endforeach()
 
 list(REMOVE_DUPLICATES FFMPEG_INCLUDE_DIRS)
+
+if(MSVC)
+    add_compile_definitions(_USE_MATH_DEFINES NOMINMAX)
+    add_compile_options(/utf-8)
+endif()
 
 # -----------------------------------------------------------------------------
 # Target Definitions
