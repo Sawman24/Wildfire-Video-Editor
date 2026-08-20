@@ -217,6 +217,33 @@ bool VideoDecoder::requestFrame(const QString &filePath, double sourceTimestampS
     return decodeFrameInternal(ctx, sourceTimestampSec);
 }
 
+QImage VideoDecoder::getFrame(const QString &filePath, double sourceTimestampSec) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+
+    StreamDecoderContext *ctx = getOrCreateContext(filePath);
+    if (!ctx) return QImage();
+
+    if (ctx->isStillImage) {
+        return ctx->stillImage;
+    }
+
+    double frameTolerance = 0.05;
+    for (const auto &cached : m_frameBuffer) {
+        if (cached.filePath == filePath && std::abs(cached.pts - sourceTimestampSec) <= frameTolerance) {
+            return cached.image;
+        }
+    }
+
+    if (decodeFrameInternal(ctx, sourceTimestampSec)) {
+        for (auto it = m_frameBuffer.rbegin(); it != m_frameBuffer.rend(); ++it) {
+            if (it->filePath == filePath) {
+                return it->image;
+            }
+        }
+    }
+    return QImage();
+}
+
 void VideoDecoder::prefetch(const QString &filePath, double sourceTimestampSec) {
     std::lock_guard<std::mutex> lock(m_mutex);
 

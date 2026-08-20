@@ -216,6 +216,7 @@ signals:
     void trackMuteToggled(int trackIndex, bool isMuted);
     void trackLockToggled(int trackIndex, bool isLocked);
     void trackSoloToggled(int trackIndex, bool isSolo);
+    void mediaDropped(const QString &filePath, int trackIndex, double dropTimeSec);
     void timelineModified();
 
 protected:

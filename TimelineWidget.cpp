@@ -1340,39 +1340,11 @@ void TimelineWidget::dropEvent(QDropEvent *event) {
     }
 
     if (!filePath.isEmpty()) {
-        QFileInfo info(filePath);
         int trackIdx = yToTrackIndex(static_cast<int>(event->position().y()));
         if (trackIdx == -1) trackIdx = 1;
 
         double dropTime = pixelToTime(event->position().x());
-        QString ext = info.suffix().toLower();
-        static const QStringList imageExts = {"png", "jpg", "jpeg", "webp", "bmp", "tiff", "tif", "gif", "ico", "svg"};
-        bool isPhoto = imageExts.contains(ext);
-
-        TimelineClip clip;
-        clip.name = info.fileName();
-        clip.trackIndex = trackIdx;
-        clip.startTimeSec = dropTime;
-        clip.durationSec = isPhoto ? 5.0 : 10.0;
-        clip.sourceMediaDurationSec = isPhoto ? 36000.0 : 10.0;
-        clip.filePath = filePath;
-        clip.isAudio = m_tracks[trackIdx].isAudio;
-        if (isPhoto) {
-            clip.color = QColor(245, 158, 11); // Amber for photos
-        }
-
-        addClip(clip);
-
-        // If dropped a video file on video track, automatically create paired audio clip on Audio 1
-        if (!clip.isAudio && !isPhoto && m_tracks.size() > 2) {
-            TimelineClip audioClip = clip;
-            audioClip.name = info.fileName() + " [Audio]";
-            audioClip.trackIndex = 2; // A1
-            audioClip.isAudio = true;
-            audioClip.color = QColor(16, 185, 129);
-            addClip(audioClip);
-        }
-
+        emit mediaDropped(filePath, trackIdx, dropTime);
         event->acceptProposedAction();
     }
 }

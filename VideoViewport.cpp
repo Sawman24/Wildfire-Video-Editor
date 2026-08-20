@@ -14,9 +14,9 @@ VideoViewport::VideoViewport(QWidget *parent)
 
 VideoViewport::~VideoViewport() {
     makeCurrent();
-    if (m_textureId) {
-        glDeleteTextures(1, &m_textureId);
-        m_textureId = 0;
+    if (!m_textureIds.empty()) {
+        glDeleteTextures(static_cast<GLsizei>(m_textureIds.size()), m_textureIds.data());
+        m_textureIds.clear();
     }
     if (m_vbo.isCreated()) {
         m_vbo.destroy();
@@ -25,6 +25,12 @@ VideoViewport::~VideoViewport() {
         m_vao.destroy();
     }
     doneCurrent();
+}
+
+void VideoViewport::setLayers(const QVector<ViewportLayer> &layers) {
+    std::lock_guard<std::mutex> lock(m_frameMutex);
+    m_layers = layers;
+    update();
 }
 
 void VideoViewport::setClipRenderParams(double posX, double posY, double scale, double rotation, double opacity,
@@ -39,6 +45,20 @@ void VideoViewport::setClipRenderParams(double posX, double posY, double scale, 
     m_saturation = static_cast<float>(saturation);
     m_temperature = static_cast<float>(temp);
     m_tint = static_cast<float>(tint);
+
+    std::lock_guard<std::mutex> lock(m_frameMutex);
+    if (!m_layers.isEmpty()) {
+        m_layers.back().posX = m_posX;
+        m_layers.back().posY = m_posY;
+        m_layers.back().scale = m_scale;
+        m_layers.back().rotation = m_rotation;
+        m_layers.back().opacity = m_opacity;
+        m_layers.back().exposure = m_exposure;
+        m_layers.back().contrast = m_contrast;
+        m_layers.back().saturation = m_saturation;
+        m_layers.back().temperature = m_temperature;
+        m_layers.back().tint = m_tint;
+    }
     update();
 }
 
@@ -57,27 +77,35 @@ void VideoViewport::resetRenderParams() {
 }
 
 void VideoViewport::updateFrame(const QImage &frame, double ptsSeconds) {
+    Q_UNUSED(ptsSeconds);
     std::lock_guard<std::mutex> lock(m_frameMutex);
-    m_currentFrame = frame;
-    m_hasNewFrame = true;
-    m_currentPts = ptsSeconds;
-    m_frameWidth = frame.width();
-    m_frameHeight = frame.height();
+    ViewportLayer l;
+    l.frame = frame;
+    l.posX = m_posX;
+    l.posY = m_posY;
+    l.scale = m_scale;
+    l.rotation = m_rotation;
+    l.opacity = m_opacity;
+    l.exposure = m_exposure;
+    l.contrast = m_contrast;
+    l.saturation = m_saturation;
+    l.temperature = m_temperature;
+    l.tint = m_tint;
+    m_layers = {l};
     update();
 }
 
 void VideoViewport::clearViewport() {
     std::lock_guard<std::mutex> lock(m_frameMutex);
+    m_layers.clear();
     m_currentFrame = QImage();
-    m_hasNewFrame = false;
-    m_frameWidth = 0;
-    m_frameHeight = 0;
     update();
 }
 
 void VideoViewport::initializeGL() {
     initializeOpenGLFunctions();
 
+    glDisable(GL_DEPTH_TEST);
     glEnable(GL_BLEND);
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
     glClearColor(0.06f, 0.065f, 0.075f, 1.0f);
@@ -136,10 +164,8 @@ void VideoViewport::setupShaders() {
             color.b -= u_temperature * 0.12;
             color.g += u_tint * 0.12;
 
-            // 5. Clip Opacity (Smooth real-time alpha fading against workstation canvas)
-            vec3 canvasDarkBg = vec3(0.06, 0.065, 0.075);
-            color.rgb = mix(canvasDarkBg, color.rgb, u_opacity);
-            color.a = u_opacity;
+            // 5. Layer Alpha & Opacity
+            color.a *= u_opacity;
 
             FragColor = clamp(color, 0.0, 1.0);
         }
@@ -182,82 +208,86 @@ void VideoViewport::setupGeometry() {
     m_vao.release();
 }
 
-void VideoViewport::updateTexture() {
-    if (m_currentFrame.isNull()) return;
-
-    if (m_textureId == 0) {
-        glGenTextures(1, &m_textureId);
-        glBindTexture(GL_TEXTURE_2D, m_textureId);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-    } else {
-        glBindTexture(GL_TEXTURE_2D, m_textureId);
-    }
-
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, m_frameWidth, m_frameHeight, 0,
-                 GL_RGBA, GL_UNSIGNED_BYTE, m_currentFrame.constBits());
-    m_hasNewFrame = false;
-}
-
 void VideoViewport::paintGL() {
+    glClearColor(0.06f, 0.065f, 0.075f, 1.0f);
     glClear(GL_COLOR_BUFFER_BIT);
 
     std::unique_lock<std::mutex> lock(m_frameMutex);
-    bool hasFrame = !m_currentFrame.isNull();
-
-    if (!hasFrame) {
+    if (m_layers.isEmpty()) {
         lock.unlock();
         QPainter painter(this);
         drawEmptyMonitorGuides(painter);
         return;
     }
 
-    if (m_hasNewFrame) {
-        updateTexture();
-    }
+    auto layersCopy = m_layers;
     lock.unlock();
 
-    if (!m_shaderProgram || m_textureId == 0) return;
+    if (!m_shaderProgram) return;
 
-    // Aspect ratio letterbox scaling
-    float viewportAspect = static_cast<float>(width()) / static_cast<float>(height());
-    float videoAspect = (m_frameHeight > 0) ? (static_cast<float>(m_frameWidth) / static_cast<float>(m_frameHeight)) : 1.7778f;
+    // Explicitly disable depth test to eliminate Z-fighting
+    glDisable(GL_DEPTH_TEST);
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 
-    float scaleX = 1.0f;
-    float scaleY = 1.0f;
-
-    if (viewportAspect > videoAspect) {
-        scaleX = videoAspect / viewportAspect;
-    } else {
-        scaleY = viewportAspect / videoAspect;
+    // Ensure we have enough dedicated OpenGL texture objects for all layers
+    while (m_textureIds.size() < static_cast<size_t>(layersCopy.size())) {
+        GLuint texId = 0;
+        glGenTextures(1, &texId);
+        glBindTexture(GL_TEXTURE_2D, texId);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        m_textureIds.push_back(texId);
     }
 
-    // Affine Transformation Matrix (Scale, Rotation, Position)
-    QMatrix4x4 transform;
-    transform.translate(m_posX / static_cast<float>(width()), -m_posY / static_cast<float>(height()), 0.0f);
-    transform.rotate(m_rotation, 0.0f, 0.0f, 1.0f);
-    transform.scale(scaleX * m_scale, scaleY * m_scale, 1.0f);
+    // Render layers in strict order (Layer 0 at bottom, Layer N on top)
+    for (int i = 0; i < layersCopy.size(); ++i) {
+        const auto &layer = layersCopy[i];
+        if (layer.frame.isNull() || layer.opacity <= 0.001f) continue;
 
-    m_shaderProgram->bind();
-    m_shaderProgram->setUniformValue("u_transform", transform);
-    m_shaderProgram->setUniformValue("u_texture", 0);
-    m_shaderProgram->setUniformValue("u_opacity", m_opacity);
-    m_shaderProgram->setUniformValue("u_exposure", m_exposure);
-    m_shaderProgram->setUniformValue("u_contrast", m_contrast);
-    m_shaderProgram->setUniformValue("u_saturation", m_saturation);
-    m_shaderProgram->setUniformValue("u_temperature", m_temperature);
-    m_shaderProgram->setUniformValue("u_tint", m_tint);
+        GLuint texId = m_textureIds[i];
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D, texId);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, layer.frame.width(), layer.frame.height(), 0,
+                     GL_RGBA, GL_UNSIGNED_BYTE, layer.frame.constBits());
 
-    glActiveTexture(GL_TEXTURE0);
-    glBindTexture(GL_TEXTURE_2D, m_textureId);
+        // Aspect ratio letterbox scaling
+        float viewportAspect = static_cast<float>(width()) / static_cast<float>(height());
+        float videoAspect = (layer.frame.height() > 0) ? (static_cast<float>(layer.frame.width()) / static_cast<float>(layer.frame.height())) : 1.7778f;
 
-    m_vao.bind();
-    glDrawArrays(GL_TRIANGLES, 0, 6);
-    m_vao.release();
+        float scaleX = 1.0f;
+        float scaleY = 1.0f;
 
-    m_shaderProgram->release();
+        if (viewportAspect > videoAspect) {
+            scaleX = videoAspect / viewportAspect;
+        } else {
+            scaleY = viewportAspect / videoAspect;
+        }
+
+        // Affine Transformation Matrix (Scale, Rotation, Position)
+        QMatrix4x4 transform;
+        transform.translate(layer.posX / static_cast<float>(width()), -layer.posY / static_cast<float>(height()), 0.0f);
+        transform.rotate(layer.rotation, 0.0f, 0.0f, 1.0f);
+        transform.scale(scaleX * layer.scale, scaleY * layer.scale, 1.0f);
+
+        m_shaderProgram->bind();
+        m_shaderProgram->setUniformValue("u_transform", transform);
+        m_shaderProgram->setUniformValue("u_texture", 0);
+        m_shaderProgram->setUniformValue("u_opacity", layer.opacity);
+        m_shaderProgram->setUniformValue("u_exposure", layer.exposure);
+        m_shaderProgram->setUniformValue("u_contrast", layer.contrast);
+        m_shaderProgram->setUniformValue("u_saturation", layer.saturation);
+        m_shaderProgram->setUniformValue("u_temperature", layer.temperature);
+        m_shaderProgram->setUniformValue("u_tint", layer.tint);
+
+        m_vao.bind();
+        glDrawArrays(GL_TRIANGLES, 0, 6);
+        m_vao.release();
+
+        m_shaderProgram->release();
+    }
 }
 
 void VideoViewport::drawEmptyMonitorGuides(QPainter &painter) {

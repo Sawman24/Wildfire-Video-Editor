@@ -42,18 +42,68 @@ MainWindow::MainWindow(QWidget *parent)
     m_playbackTimer.setTimerType(Qt::PreciseTimer);
     connect(&m_playbackTimer, &QTimer::timeout, this, &MainWindow::onPlaybackTimerTick);
 
-    // Wire up Decoder to Viewport & Controls
-    connect(m_decoder.get(), &VideoDecoder::frameReady, m_viewport, &VideoViewport::updateFrame);
+    // Wire up Decoder & Controls
     connect(m_decoder.get(), &VideoDecoder::mediaLoaded, this, &MainWindow::onMediaLoaded);
     connect(m_decoder.get(), &VideoDecoder::errorOccurred, this, &MainWindow::onErrorOccurred);
 
     // Wire up Audio Engine to Audio Meter
     connect(m_audioEngine.get(), &AudioEngine::levelsUpdated, m_audioMeter, &AudioMeterWidget::setLevels);
 
-    // Wire up Timeline Seek & Selection
+    // Wire up Timeline Seek, Selection & Media Drag-and-Drop
     connect(m_timeline, &TimelineWidget::seekRequested, this, &MainWindow::onTimelineSeekRequested);
     connect(m_timeline, &TimelineWidget::timelineModified, this, &MainWindow::onTimelineModified);
     connect(m_timeline, &TimelineWidget::clipSelected, this, &MainWindow::onTimelineClipSelected);
+    connect(m_timeline, &TimelineWidget::mediaDropped, this, [this](const QString &filePath, int trackIdx, double dropTime) {
+        if (filePath.isEmpty()) return;
+        QFileInfo info(filePath);
+        QString ext = info.suffix().toLower();
+        static const QStringList imageExts = {"png", "jpg", "jpeg", "webp", "bmp", "tiff", "tif", "gif", "ico", "svg"};
+        bool isPhoto = imageExts.contains(ext);
+
+        double clipDuration = 5.0;
+        double sourceDur = 36000.0;
+        if (!isPhoto) {
+            if (m_decoder->openMedia(filePath)) {
+                clipDuration = std::max(0.1, m_decoder->duration());
+                sourceDur = clipDuration;
+            } else {
+                clipDuration = 10.0;
+                sourceDur = 10.0;
+            }
+        }
+
+        int groupId = m_timeline->generateNextGroupId();
+        bool isAudioTrack = (trackIdx >= 0 && trackIdx < m_timeline->tracks().size()) ? m_timeline->tracks()[trackIdx].isAudio : false;
+
+        TimelineClip clip;
+        clip.id = 0;
+        clip.name = info.fileName();
+        clip.filePath = filePath;
+        clip.trackIndex = trackIdx;
+        clip.startTimeSec = dropTime;
+        clip.durationSec = clipDuration;
+        clip.mediaStartOffsetSec = 0.0;
+        clip.sourceMediaDurationSec = sourceDur;
+        clip.isAudio = isAudioTrack;
+        clip.color = isPhoto ? QColor(245, 158, 11) : (isAudioTrack ? QColor(16, 185, 129) : QColor(59, 130, 246));
+        clip.linkedGroupId = groupId;
+        int newId = m_timeline->addClip(clip);
+        m_timeline->selectClip(newId);
+
+        // If dropped a video file with audio onto a video track, create paired audio clip on Audio 1
+        if (!isAudioTrack && !isPhoto && m_audioEngine && m_audioEngine->hasAudioStream(filePath)) {
+            TimelineClip audioClip = clip;
+            audioClip.name = info.fileName() + " [Audio]";
+            audioClip.trackIndex = 2; // Track A1
+            audioClip.isAudio = true;
+            audioClip.color = QColor(16, 185, 129);
+            audioClip.linkedGroupId = groupId;
+            m_timeline->addClip(audioClip);
+        }
+
+        pushUndoSnapshot("Insert Clip from Media Pool");
+        syncTimelinePlayback(m_timeline->playheadPosition());
+    });
 
     // Wire up Inspector Modification
     connect(m_inspector, &InspectorWidget::clipModified, this, &MainWindow::onInspectorClipModified);
@@ -352,6 +402,32 @@ void MainWindow::setupTimelineToolbar(QWidget *container, QVBoxLayout *parentLay
     parentLayout->addWidget(toolbar);
 }
 
+class MediaPoolListWidget : public QListWidget {
+public:
+    explicit MediaPoolListWidget(QWidget *parent = nullptr) : QListWidget(parent) {
+        setDragEnabled(true);
+        setSelectionMode(QAbstractItemView::SingleSelection);
+        viewport()->setAcceptDrops(false);
+    }
+
+protected:
+    QMimeData* mimeData(const QList<QListWidgetItem *> &items) const override {
+        QMimeData *mime = new QMimeData();
+        QList<QUrl> urls;
+        for (const auto *item : items) {
+            QString path = item->data(Qt::UserRole).toString();
+            if (!path.isEmpty()) {
+                urls.append(QUrl::fromLocalFile(path));
+            }
+        }
+        mime->setUrls(urls);
+        if (!urls.isEmpty()) {
+            mime->setText(urls.first().toLocalFile());
+        }
+        return mime;
+    }
+};
+
 void MainWindow::setupDocks() {
     // 1. Media Pool Dock (Left)
     m_mediaPoolDock = new QDockWidget("Media Pool", this);
@@ -367,9 +443,8 @@ void MainWindow::setupDocks() {
     connect(importBtn, &QPushButton::clicked, this, &MainWindow::onImportMediaClicked);
     mediaLayout->addWidget(importBtn);
 
-    m_mediaList = new QListWidget(mediaContainer);
+    m_mediaList = new MediaPoolListWidget(mediaContainer);
     m_mediaList->setAlternatingRowColors(true);
-    m_mediaList->setDragEnabled(true);
     connect(m_mediaList, &QListWidget::itemDoubleClicked, this, &MainWindow::onMediaItemDoubleClicked);
     mediaLayout->addWidget(m_mediaList);
 
@@ -976,21 +1051,52 @@ void MainWindow::syncTimelinePlayback(double timelineSec) {
             .arg(formatTimecode(duration)));
     }
 
-    // Active multi-track composition query
-    auto activeClip = m_timeline->getActiveClipAt(timelineSec, false);
-    if (activeClip.has_value()) {
-        const auto &c = activeClip.value();
-        m_viewport->setClipRenderParams(
-            c.posX, c.posY, c.scale, c.rotation, c.opacity,
-            c.exposure, c.contrast, c.saturation, c.temperature, c.tint
-        );
-
-        double clipProgress = (timelineSec - c.startTimeSec) / std::max(0.001, c.durationSec);
-        if (c.isReversed) {
-            clipProgress = 1.0 - clipProgress;
+    // Active multi-track composition query across all video tracks
+    auto activeClips = m_timeline->getAllActiveClipsAt(timelineSec);
+    QVector<TimelineClip> videoClips;
+    for (const auto &c : activeClips) {
+        if (!c.isAudio) {
+            videoClips.push_back(c);
         }
-        double sourceTime = c.mediaStartOffsetSec + clipProgress * (c.durationSec * c.speedMultiplier);
-        m_decoder->requestFrame(c.filePath, sourceTime);
+    }
+
+    if (!videoClips.isEmpty()) {
+        // Sort tracks so bottom track (e.g. Track V1, index 1) is rendered first, and top track (Track V2, index 0) on top
+        std::sort(videoClips.begin(), videoClips.end(), [](const TimelineClip &a, const TimelineClip &b) {
+            return a.trackIndex > b.trackIndex;
+        });
+
+        QVector<ViewportLayer> layers;
+        for (const auto &c : videoClips) {
+            double clipProgress = (timelineSec - c.startTimeSec) / std::max(0.001, c.durationSec);
+            if (c.isReversed) {
+                clipProgress = 1.0 - clipProgress;
+            }
+            double sourceTime = c.mediaStartOffsetSec + clipProgress * (c.durationSec * c.speedMultiplier);
+
+            QImage frame = m_decoder->getFrame(c.filePath, sourceTime);
+            if (!frame.isNull()) {
+                ViewportLayer layer;
+                layer.frame = frame;
+                layer.posX = static_cast<float>(c.posX);
+                layer.posY = static_cast<float>(c.posY);
+                layer.scale = static_cast<float>(c.scale);
+                layer.rotation = static_cast<float>(c.rotation);
+                layer.opacity = static_cast<float>(c.opacity);
+                layer.exposure = static_cast<float>(c.exposure);
+                layer.contrast = static_cast<float>(c.contrast);
+                layer.saturation = static_cast<float>(c.saturation);
+                layer.temperature = static_cast<float>(c.temperature);
+                layer.tint = static_cast<float>(c.tint);
+                layers.push_back(layer);
+            }
+        }
+
+        if (!layers.isEmpty()) {
+            m_viewport->setLayers(layers);
+        } else {
+            m_viewport->clearViewport();
+        }
     } else {
         m_viewport->resetRenderParams();
         m_viewport->clearViewport();
@@ -1002,10 +1108,12 @@ void MainWindow::syncTimelinePlayback(double timelineSec) {
     // Lookahead cut-point prefetching (pre-decodes adjacent upcoming clips)
     if (m_isPlaying) {
         double lookaheadSec = timelineSec + 0.6;
-        auto nextClip = m_timeline->getActiveClipAt(lookaheadSec, false);
-        if (nextClip.has_value() && (!activeClip.has_value() || nextClip->id != activeClip->id)) {
-            double nextSourceTime = nextClip->mediaStartOffsetSec + (lookaheadSec - nextClip->startTimeSec);
-            m_decoder->prefetch(nextClip->filePath, nextSourceTime);
+        auto nextClips = m_timeline->getAllActiveClipsAt(lookaheadSec);
+        for (const auto &nc : nextClips) {
+            if (!nc.isAudio) {
+                double nextSourceTime = nc.mediaStartOffsetSec + (lookaheadSec - nc.startTimeSec);
+                m_decoder->prefetch(nc.filePath, nextSourceTime);
+            }
         }
     }
 }

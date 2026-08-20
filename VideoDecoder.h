@@ -70,6 +70,7 @@ public:
 
     // Frame Request & Prefetch API
     bool requestFrame(const QString &filePath, double sourceTimestampSec);
+    QImage getFrame(const QString &filePath, double sourceTimestampSec);
     void prefetch(const QString &filePath, double sourceTimestampSec);
 
     // Properties
