@@ -230,7 +230,7 @@ endif()
 
 # Compiler warnings and optimizations
 if(MSVC)
-    target_compile_options(WildfireVideoEditor PRIVATE /W4 /O2 /permissive-)
+    target_compile_options(WildfireVideoEditor PRIVATE /W3 /O2)
 else()
     target_compile_options(WildfireVideoEditor PRIVATE -Wall -Wextra -Wpedantic -O3)
 endif()
