@@ -99,10 +99,9 @@ jobs:
         run: |
           curl -L -o ffmpeg-win64.7z https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-full-shared.7z
           7z x ffmpeg-win64.7z -y -offmpeg_extracted
-          FFMPEG_ROOT=$(find ffmpeg_extracted -maxdepth 1 -type d -name "ffmpeg-*" | head -n 1)
-          ABS_FFMPEG=$(cd "$FFMPEG_ROOT" && pwd -W)
-          echo "FFMPEG_DIR=$ABS_FFMPEG" >> "$GITHUB_ENV"
-          echo "$ABS_FFMPEG/bin" >> "$GITHUB_PATH"
+          FFMPEG_DIR=$(python -c "import os, glob; print(os.path.abspath(glob.glob('ffmpeg_extracted/ffmpeg-*')[0]).replace('\\\\', '/'))")
+          echo "FFMPEG_DIR=$FFMPEG_DIR" >> "$GITHUB_ENV"
+          echo "$FFMPEG_DIR/bin" >> "$GITHUB_PATH"
 
       - name: Configure CMake (Windows)
         if: matrix.platform == 'windows'

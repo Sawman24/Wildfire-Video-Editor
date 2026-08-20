@@ -1,21 +1,23 @@
 #pragma once
 
 #include <QOpenGLWidget>
-#include <QOpenGLFunctions_3_3_Core>
+#include <QOpenGLFunctions>
 #include <QOpenGLShaderProgram>
-#include <QOpenGLTexture>
+#include <QOpenGLVertexArrayObject>
+#include <QOpenGLBuffer>
 #include <QImage>
 #include <QMatrix4x4>
 #include <memory>
 #include <mutex>
+#include <cstdint>
 
 /**
- * @brief High-performance hardware-accelerated OpenGL 3.3 Core Profile video viewport.
+ * @brief High-performance cross-platform hardware-accelerated OpenGL video viewport.
  * 
  * Features real-time GLSL primary color grading (exposure, contrast, saturation,
  * temperature, tint) and 2D/3D affine transformation rendering (scale, position, rotation, opacity).
  */
-class VideoViewport : public QOpenGLWidget, protected QOpenGLFunctions_3_3_Core {
+class VideoViewport : public QOpenGLWidget, protected QOpenGLFunctions {
     Q_OBJECT
 
 public:
@@ -43,9 +45,9 @@ private:
     void drawEmptyMonitorGuides(QPainter &painter);
 
     std::unique_ptr<QOpenGLShaderProgram> m_shaderProgram;
-    GLuint m_vao = 0;
-    GLuint m_vbo = 0;
-    GLuint m_textureId = 0;
+    QOpenGLVertexArrayObject              m_vao;
+    QOpenGLBuffer                         m_vbo{QOpenGLBuffer::VertexBuffer};
+    GLuint                                m_textureId = 0;
 
     QImage m_currentFrame;
     bool   m_hasNewFrame = false;

@@ -6,6 +6,7 @@
 #include <thread>
 #include <atomic>
 #include <mutex>
+#include <cstdint>
 #include "TimelineWidget.h"
 
 extern "C" {

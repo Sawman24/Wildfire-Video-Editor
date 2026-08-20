@@ -14,6 +14,7 @@
 #include <mutex>
 #include <map>
 #include <atomic>
+#include <cstdint>
 
 extern "C" {
 #include <libavformat/avformat.h>

@@ -670,6 +670,7 @@ void MainWindow::onAddMarkerClicked() {
 }
 
 void MainWindow::onTimelineClipSelected(int clipId) {
+    Q_UNUSED(clipId);
     auto clip = m_timeline->getSelectedClip();
     m_inspector->setClip(clip);
     if (clip.has_value()) {

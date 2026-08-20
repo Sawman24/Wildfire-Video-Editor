@@ -7,6 +7,8 @@
 #include <QRectF>
 #include <QPointF>
 #include <optional>
+#include <vector>
+#include <cstdint>
 
 enum class EditTool {
     Select,

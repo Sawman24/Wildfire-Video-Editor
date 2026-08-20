@@ -10,6 +10,7 @@
 #include <thread>
 #include <condition_variable>
 #include <atomic>
+#include <cstdint>
 
 extern "C" {
 #include <libavformat/avformat.h>

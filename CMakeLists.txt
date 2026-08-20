@@ -90,6 +90,8 @@ foreach(COMPONENT ${FFMPEG_COMPONENTS})
             NAMES lib${COMPONENT}/${COMPONENT}.h
             HINTS
                 ${CMAKE_INCLUDE_PATH}
+                $ENV{FFMPEG_DIR}/include
+                $ENV{FFMPEG_DIR}
                 /opt/homebrew/include
                 /opt/homebrew/opt/ffmpeg/include
                 /usr/local/include
@@ -104,6 +106,9 @@ foreach(COMPONENT ${FFMPEG_COMPONENTS})
             NAMES ${COMPONENT} lib${COMPONENT} ${COMPONENT}.lib lib${COMPONENT}.lib
             HINTS
                 ${CMAKE_LIBRARY_PATH}
+                $ENV{FFMPEG_DIR}/lib
+                $ENV{FFMPEG_DIR}/bin
+                $ENV{FFMPEG_DIR}
                 /opt/homebrew/lib
                 /opt/homebrew/opt/ffmpeg/lib
                 /usr/local/lib
