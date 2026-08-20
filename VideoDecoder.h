@@ -45,6 +45,8 @@ struct StreamDecoderContext {
     double     currentPts = -1.0;
     QString    codecName;
     QString    filePath;
+    bool       isStillImage = false;
+    QImage     stillImage;
 
     ~StreamDecoderContext();
     void cleanup();

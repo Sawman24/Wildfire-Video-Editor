@@ -862,7 +862,11 @@ void MainWindow::onImportMediaClicked() {
         this,
         "Import Media Files",
         QString(),
-        "Media Files (*.mp4 *.mov *.mkv *.avi *.webm *.wav *.mp3 *.aac);;All Files (*)"
+        "All Supported Media (*.mp4 *.mov *.mkv *.avi *.webm *.png *.jpg *.jpeg *.webp *.bmp *.tiff *.gif *.wav *.mp3 *.aac);;"
+        "Video Files (*.mp4 *.mov *.mkv *.avi *.webm);;"
+        "Image & Photo Files (*.png *.jpg *.jpeg *.webp *.bmp *.tiff *.gif);;"
+        "Audio Files (*.wav *.mp3 *.aac);;"
+        "All Files (*)"
     );
 
     for (const QString &f : files) {
@@ -890,23 +894,31 @@ void MainWindow::loadMediaFile(const QString &filePath, bool insertToTimeline) {
         if (insertToTimeline) {
             int groupId = m_timeline->generateNextGroupId();
 
-            // 1. Create Video Clip on Track V1
+            QString ext = info.suffix().toLower();
+            static const QStringList imageExts = {"png", "jpg", "jpeg", "webp", "bmp", "tiff", "tif", "gif", "ico", "svg"};
+            bool isPhoto = imageExts.contains(ext);
+            double clipDuration = m_decoder->duration();
+            if (isPhoto || clipDuration <= 0.1 || clipDuration >= 30000.0) {
+                clipDuration = 5.0; // Default 5.0 seconds for still photos
+            }
+
+            // 1. Create Video / Photo Clip on Track V1
             TimelineClip clip;
             clip.id = 0;
             clip.name = info.fileName();
             clip.filePath = filePath;
             clip.trackIndex = 0; // Track V1
             clip.startTimeSec = m_timeline->playheadPosition();
-            clip.durationSec = m_decoder->duration();
+            clip.durationSec = clipDuration;
             clip.mediaStartOffsetSec = 0.0;
-            clip.sourceMediaDurationSec = m_decoder->duration();
+            clip.sourceMediaDurationSec = isPhoto ? 36000.0 : m_decoder->duration();
             clip.isAudio = false;
-            clip.color = QColor(59, 130, 246);
+            clip.color = isPhoto ? QColor(245, 158, 11) : QColor(59, 130, 246); // Amber for photos, Sapphire for video
             clip.linkedGroupId = groupId;
             m_timeline->addClip(clip);
 
-            // 2. Auto-create Paired Audio Clip on Track A1
-            if (m_audioEngine && m_audioEngine->hasAudioStream(filePath)) {
+            // 2. Auto-create Paired Audio Clip on Track A1 (for video files with audio)
+            if (!isPhoto && m_audioEngine && m_audioEngine->hasAudioStream(filePath)) {
                 TimelineClip audioClip = clip;
                 audioClip.name = info.fileName() + " [Audio]";
                 audioClip.trackIndex = 2; // Track A1

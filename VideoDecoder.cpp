@@ -1,5 +1,7 @@
 #include "VideoDecoder.h"
 #include <QDebug>
+#include <QFileInfo>
+#include <QStringList>
 #include <algorithm>
 #include <cmath>
 
@@ -83,6 +85,24 @@ StreamDecoderContext* VideoDecoder::getOrCreateContext(const QString &filePath) 
 
     auto ctx = std::make_shared<StreamDecoderContext>();
     ctx->filePath = filePath;
+
+    // Check for Still Image file formats (PNG, JPG, JPEG, WEBP, BMP, TIFF, GIF)
+    QString ext = QFileInfo(filePath).suffix().toLower();
+    static const QStringList imageExts = {"png", "jpg", "jpeg", "webp", "bmp", "tiff", "tif", "gif", "ico", "svg"};
+    if (imageExts.contains(ext)) {
+        QImage img(filePath);
+        if (!img.isNull()) {
+            ctx->isStillImage = true;
+            ctx->stillImage = img.convertToFormat(QImage::Format_RGBA8888);
+            ctx->width = ctx->stillImage.width();
+            ctx->height = ctx->stillImage.height();
+            ctx->duration = 36000.0; // Unlimited photo duration
+            ctx->fps = 30.0;
+            ctx->codecName = QString("Photo (%1)").arg(ext.toUpper());
+            m_contextCache[filePath] = ctx;
+            return ctx.get();
+        }
+    }
 
     if (avformat_open_input(&ctx->formatCtx, filePath.toUtf8().constData(), nullptr, nullptr) != 0) {
         emit errorOccurred(QString("Failed to open media file: %1").arg(filePath));
@@ -177,6 +197,14 @@ StreamDecoderContext* VideoDecoder::getOrCreateContext(const QString &filePath) 
 bool VideoDecoder::requestFrame(const QString &filePath, double sourceTimestampSec) {
     std::lock_guard<std::mutex> lock(m_mutex);
 
+    StreamDecoderContext *ctx = getOrCreateContext(filePath);
+    if (!ctx) return false;
+
+    if (ctx->isStillImage) {
+        emit frameReady(ctx->stillImage, sourceTimestampSec);
+        return true;
+    }
+
     // 1. Instant Cache Hit Check
     double frameTolerance = 0.05;
     for (const auto &cached : m_frameBuffer) {
@@ -186,14 +214,14 @@ bool VideoDecoder::requestFrame(const QString &filePath, double sourceTimestampS
         }
     }
 
-    StreamDecoderContext *ctx = getOrCreateContext(filePath);
-    if (!ctx) return false;
-
     return decodeFrameInternal(ctx, sourceTimestampSec);
 }
 
 void VideoDecoder::prefetch(const QString &filePath, double sourceTimestampSec) {
     std::lock_guard<std::mutex> lock(m_mutex);
+
+    StreamDecoderContext *ctx = getOrCreateContext(filePath);
+    if (!ctx || ctx->isStillImage) return;
 
     double frameTolerance = 0.05;
     for (const auto &cached : m_frameBuffer) {
@@ -201,9 +229,6 @@ void VideoDecoder::prefetch(const QString &filePath, double sourceTimestampSec) 
             return;
         }
     }
-
-    StreamDecoderContext *ctx = getOrCreateContext(filePath);
-    if (!ctx) return;
 
     decodeFrameInternal(ctx, sourceTimestampSec);
 }

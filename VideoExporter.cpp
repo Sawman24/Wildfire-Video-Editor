@@ -64,6 +64,8 @@ void VideoExporter::exportWorker(ExportSettings settings, QVector<TimelineClip> 
         int              height = 0;
         double           duration = 0.0;
         double           fps = 30.0;
+        bool             isStillImage = false;
+        QImage           stillImage;
 
         ~SourceDecoder() {
             if (swsCtx) { sws_freeContext(swsCtx); swsCtx = nullptr; }
@@ -76,6 +78,9 @@ void VideoExporter::exportWorker(ExportSettings settings, QVector<TimelineClip> 
         }
 
         QImage getFrameAt(double sourceTime) {
+            if (isStillImage) {
+                return stillImage;
+            }
             if (!formatCtx || !codecCtx) return QImage();
 
             int64_t targetPts = static_cast<int64_t>(sourceTime / av_q2d(timeBase));
@@ -128,6 +133,24 @@ void VideoExporter::exportWorker(ExportSettings settings, QVector<TimelineClip> 
             return decoders[path].get();
         }
         auto dec = std::make_unique<SourceDecoder>();
+
+        // Check for Still Image file formats
+        QString ext = QFileInfo(path).suffix().toLower();
+        static const QStringList imageExts = {"png", "jpg", "jpeg", "webp", "bmp", "tiff", "tif", "gif", "ico", "svg"};
+        if (imageExts.contains(ext)) {
+            QImage img(path);
+            if (!img.isNull()) {
+                dec->isStillImage = true;
+                dec->stillImage = img.convertToFormat(QImage::Format_RGBA8888);
+                dec->width = dec->stillImage.width();
+                dec->height = dec->stillImage.height();
+                dec->duration = 36000.0;
+                auto *ptr = dec.get();
+                decoders[path] = std::move(dec);
+                return ptr;
+            }
+        }
+
         if (avformat_open_input(&dec->formatCtx, path.toUtf8().constData(), nullptr, nullptr) != 0) {
             return nullptr;
         }
