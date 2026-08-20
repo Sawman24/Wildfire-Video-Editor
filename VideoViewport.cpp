@@ -136,8 +136,10 @@ void VideoViewport::setupShaders() {
             color.b -= u_temperature * 0.12;
             color.g += u_tint * 0.12;
 
-            // 5. Clip Opacity
-            color.a *= u_opacity;
+            // 5. Clip Opacity (Smooth real-time alpha fading against workstation canvas)
+            vec3 canvasDarkBg = vec3(0.06, 0.065, 0.075);
+            color.rgb = mix(canvasDarkBg, color.rgb, u_opacity);
+            color.a = u_opacity;
 
             FragColor = clamp(color, 0.0, 1.0);
         }
