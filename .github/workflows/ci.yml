@@ -120,16 +120,17 @@ jobs:
         if: matrix.platform == 'windows'
         run: |
           python -m pip install --upgrade pip aqtinstall
-          python -m aqt install-qt windows desktop 6.6.3 win64_msvc2019_64 -m qtmultimedia
-          echo "C:/Qt/6.6.3/msvc2019_64/bin" >> "$GITHUB_PATH"
-          echo "CMAKE_PREFIX_PATH=C:/Qt/6.6.3/msvc2019_64" >> "$GITHUB_ENV"
+          python -m aqt install-qt windows desktop 6.6.3 win64_msvc2019_64 -O "$RUNNER_TEMP/Qt" -m qtmultimedia
+          QT_DIR=$(python -c "import os, glob; p = glob.glob(os.environ['RUNNER_TEMP'].replace('\\\\', '/') + '/Qt/6.*/msvc2019_64')[0]; print(os.path.abspath(p).replace('\\\\', '/'))")
+          echo "QT_DIR=$QT_DIR" >> "$GITHUB_ENV"
+          echo "$QT_DIR/bin" >> "$GITHUB_PATH"
 
       - name: Install Prebuilt FFmpeg Shared & Dev (Windows)
         if: matrix.platform == 'windows'
         run: |
           curl -L -o ffmpeg-win64.7z https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-full-shared.7z
-          7z x ffmpeg-win64.7z -y -offmpeg_extracted
-          FFMPEG_DIR=$(python -c "import os, glob; print(os.path.abspath(glob.glob('ffmpeg_extracted/ffmpeg-*')[0]).replace('\\\\', '/'))")
+          7z x ffmpeg-win64.7z -y -o"$RUNNER_TEMP/ffmpeg"
+          FFMPEG_DIR=$(python -c "import os, glob; p = glob.glob(os.environ['RUNNER_TEMP'].replace('\\\\', '/') + '/ffmpeg/ffmpeg-*')[0]; print(os.path.abspath(p).replace('\\\\', '/'))")
           echo "FFMPEG_DIR=$FFMPEG_DIR" >> "$GITHUB_ENV"
           echo "$FFMPEG_DIR/bin" >> "$GITHUB_PATH"
 
@@ -138,7 +139,9 @@ jobs:
         run: |
           cmake -B build -S . \
             -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_PREFIX_PATH="C:/Qt/6.6.3/msvc2019_64;$FFMPEG_DIR"
+            -DCMAKE_PREFIX_PATH="$QT_DIR;$FFMPEG_DIR" \
+            -DQt6_DIR="$QT_DIR/lib/cmake/Qt6" \
+            -DFFMPEG_DIR="$FFMPEG_DIR"
 
       - name: Build (Windows)
         if: matrix.platform == 'windows'
