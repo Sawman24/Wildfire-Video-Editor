@@ -11,6 +11,13 @@
 #include <algorithm>
 #include <cmath>
 
+extern "C" {
+#include <libavformat/avformat.h>
+#include <libavcodec/avcodec.h>
+#include <libswresample/swresample.h>
+#include <libavutil/opt.h>
+}
+
 TimelineWidget::TimelineWidget(QWidget *parent)
     : QWidget(parent)
 {
@@ -1026,7 +1033,7 @@ void TimelineWidget::drawClips(QPainter &painter) {
 
         QRectF contentRect(rect.left(), rect.top() + 18, rect.width(), rect.height() - 18);
         if (clip.isAudio) {
-            drawClipWaveform(painter, contentRect, baseColor.lighter(140));
+            drawClipWaveform(painter, contentRect, clip);
         } else {
             drawClipFilmstrip(painter, contentRect, baseColor.lighter(130));
         }
@@ -1093,23 +1100,44 @@ void TimelineWidget::drawClips(QPainter &painter) {
     }
 }
 
-void TimelineWidget::drawClipWaveform(QPainter &painter, const QRectF &rect, const QColor &color) {
-    if (rect.width() < 10) return;
+void TimelineWidget::drawClipWaveform(QPainter &painter, const QRectF &rect, const TimelineClip &clip) {
+    if (rect.width() < 2) return;
 
     painter.save();
     painter.setClipRect(rect);
-    painter.setPen(QPen(color.lighter(120), 1.5));
+    painter.setPen(QPen(QColor(255, 255, 255, 102), 1.0)); // 40% opacity white
+
+    double sourceDuration = clip.sourceMediaDurationSec > 0 ? clip.sourceMediaDurationSec : clip.durationSec;
+    if (sourceDuration <= 0) sourceDuration = 1.0;
+    
+    int numColumns = static_cast<int>(sourceDuration * m_pixelsPerSec);
+    if (numColumns <= 0) numColumns = 1;
+
+    QVector<float> peaks = buildWaveformPeaks(clip.filePath, numColumns);
+    if (peaks.isEmpty()) {
+        painter.restore();
+        return;
+    }
 
     double midY = rect.center().y();
-    double barWidth = 4.0;
-    int numBars = static_cast<int>(rect.width() / barWidth);
+    
+    int startCol = static_cast<int>((clip.mediaStartOffsetSec / sourceDuration) * numColumns);
+    int endCol = static_cast<int>(((clip.mediaStartOffsetSec + clip.durationSec * clip.speedMultiplier) / sourceDuration) * numColumns);
 
-    for (int i = 0; i < numBars; ++i) {
-        double x = rect.left() + i * barWidth + 1.5;
-        double amp = std::sin(i * 0.45) * std::cos(i * 0.15);
-        double barH = std::max(2.0, std::abs(amp) * (rect.height() * 0.75));
+    startCol = std::max(0, startCol);
+    endCol = std::min(numColumns, endCol);
+
+    for (int i = startCol; i < endCol; ++i) {
+        double fractionInClip = (float)(i - startCol) / std::max(1, endCol - startCol);
+        double x = rect.left() + fractionInClip * rect.width();
+        
+        float peak = peaks[i];
+        double barH = peak * rect.height() * 0.8;
+        if (barH < 1.0) barH = 1.0;
+        
         painter.drawLine(QPointF(x, midY - barH / 2.0), QPointF(x, midY + barH / 2.0));
     }
+    
     painter.restore();
 }
 
@@ -1503,4 +1531,94 @@ void TimelineWidget::dropEvent(QDropEvent *event) {
         emit mediaDropped(filePath, trackIdx, dropTime);
         event->acceptProposedAction();
     }
+}
+
+QVector<float> TimelineWidget::buildWaveformPeaks(const QString &filePath, int numColumns) {
+    if (m_waveformCache.contains(filePath) && m_waveformCache[filePath].trackPxWidth == numColumns) {
+        return m_waveformCache[filePath].peaks;
+    }
+
+    QVector<float> peaks(numColumns, 0.0f);
+    
+    AVFormatContext *formatCtx = nullptr;
+    if (avformat_open_input(&formatCtx, filePath.toUtf8().constData(), nullptr, nullptr) != 0) return peaks;
+    if (avformat_find_stream_info(formatCtx, nullptr) < 0) {
+        avformat_close_input(&formatCtx);
+        return peaks;
+    }
+
+    int audioStreamIdx = -1;
+    for (unsigned int i = 0; i < formatCtx->nb_streams; ++i) {
+        if (formatCtx->streams[i]->codecpar->codec_type == AVMEDIA_TYPE_AUDIO) {
+            audioStreamIdx = i;
+            break;
+        }
+    }
+    if (audioStreamIdx == -1) {
+        avformat_close_input(&formatCtx);
+        return peaks;
+    }
+
+    AVStream *stream = formatCtx->streams[audioStreamIdx];
+    const AVCodec *codec = avcodec_find_decoder(stream->codecpar->codec_id);
+    AVCodecContext *codecCtx = avcodec_alloc_context3(codec);
+    avcodec_parameters_to_context(codecCtx, stream->codecpar);
+    avcodec_open2(codecCtx, codec, nullptr);
+
+    SwrContext *swrCtx = nullptr;
+    AVChannelLayout outLayout;
+    av_channel_layout_default(&outLayout, 1); // Mono for peaks
+    swr_alloc_set_opts2(&swrCtx, &outLayout, AV_SAMPLE_FMT_FLT, 48000,
+                        &codecCtx->ch_layout, codecCtx->sample_fmt, codecCtx->sample_rate, 0, nullptr);
+    swr_init(swrCtx);
+
+    std::vector<float> allSamples;
+    AVPacket *packet = av_packet_alloc();
+    AVFrame *frame = av_frame_alloc();
+
+    while (av_read_frame(formatCtx, packet) >= 0) {
+        if (packet->stream_index == audioStreamIdx) {
+            if (avcodec_send_packet(codecCtx, packet) == 0) {
+                while (avcodec_receive_frame(codecCtx, frame) == 0) {
+                    int outSamples = swr_get_out_samples(swrCtx, frame->nb_samples);
+                    std::vector<float> resampled(outSamples, 0.0f);
+                    uint8_t *outPlanes[1] = { reinterpret_cast<uint8_t*>(resampled.data()) };
+                    int converted = swr_convert(swrCtx, outPlanes, outSamples,
+                                                const_cast<const uint8_t**>(frame->extended_data), frame->nb_samples);
+                    if (converted > 0) {
+                        allSamples.insert(allSamples.end(), resampled.begin(), resampled.begin() + converted);
+                    }
+                }
+            }
+        }
+        av_packet_unref(packet);
+    }
+    av_frame_free(&frame);
+    av_packet_free(&packet);
+    swr_free(&swrCtx);
+    avcodec_free_context(&codecCtx);
+    avformat_close_input(&formatCtx);
+
+    if (allSamples.empty()) return peaks;
+
+    int samplesPerCol = allSamples.size() / numColumns;
+    if (samplesPerCol == 0) samplesPerCol = 1;
+
+    for (int i = 0; i < numColumns; ++i) {
+        int start = i * samplesPerCol;
+        int end = std::min(start + samplesPerCol, (int)allSamples.size());
+        float maxPeak = 0.0f;
+        for (int j = start; j < end; ++j) {
+            maxPeak = std::max(maxPeak, std::abs(allSamples[j]));
+        }
+        peaks[i] = maxPeak;
+    }
+
+    WaveformCache cache;
+    cache.filePath = filePath;
+    cache.trackPxWidth = numColumns;
+    cache.peaks = peaks;
+    m_waveformCache[filePath] = cache;
+
+    return peaks;
 }

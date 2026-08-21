@@ -22,6 +22,9 @@ extern "C" {
 #include <libswresample/swresample.h>
 #include <libavutil/opt.h>
 #include <libavutil/channel_layout.h>
+#include <libavfilter/avfilter.h>
+#include <libavfilter/buffersink.h>
+#include <libavfilter/buffersrc.h>
 }
 
 #include "TimelineWidget.h"
@@ -49,9 +52,16 @@ struct AudioSourceContext {
     double           lastDecodedPts = 0.0;
     std::deque<DecodedAudioChunk> decodedChunks;
 
+    // atempo filter graph for speed-changed playback
+    AVFilterGraph   *filterGraph   = nullptr;
+    AVFilterContext *bufSrcCtx     = nullptr;
+    AVFilterContext *bufSinkCtx    = nullptr;
+    double           currentSpeed  = 1.0;
+
     ~AudioSourceContext();
     void cleanup();
-    void getSamples(double sourceTimeSec, int numFrames, float *outStereo);
+    void setupAtempoFilter(double speed);
+    void getSamples(double sourceTimeSec, int numFrames, float *outStereo, double speed = 1.0);
 };
 
 /**

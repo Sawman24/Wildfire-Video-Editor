@@ -9,6 +9,7 @@ AudioSourceContext::~AudioSourceContext() {
 
 void AudioSourceContext::cleanup() {
     decodedChunks.clear();
+    if (filterGraph) { avfilter_graph_free(&filterGraph); filterGraph = nullptr; }
     if (swrCtx) {
         swr_free(&swrCtx);
         swrCtx = nullptr;
@@ -29,7 +30,60 @@ void AudioSourceContext::cleanup() {
     lastDecodedPts = 0.0;
 }
 
-void AudioSourceContext::getSamples(double sourceTimeSec, int numFrames, float *outStereo) {
+void AudioSourceContext::setupAtempoFilter(double speed) {
+    if (filterGraph) {
+        avfilter_graph_free(&filterGraph);
+        filterGraph = nullptr;
+    }
+    bufSrcCtx = nullptr;
+    bufSinkCtx = nullptr;
+    currentSpeed = speed;
+
+    if (std::abs(speed - 1.0) < 0.001) return;
+
+    filterGraph = avfilter_graph_alloc();
+    
+    const AVFilter *abuffer = avfilter_get_by_name("abuffer");
+    const AVFilter *abuffersink = avfilter_get_by_name("abuffersink");
+
+    char args[512];
+    snprintf(args, sizeof(args),
+             "time_base=1/48000:sample_rate=48000:sample_fmt=%s:channel_layout=0x3",
+             av_get_sample_fmt_name(AV_SAMPLE_FMT_FLT));
+
+    avfilter_graph_create_filter(&bufSrcCtx, abuffer, "in", args, nullptr, filterGraph);
+    avfilter_graph_create_filter(&bufSinkCtx, abuffersink, "out", nullptr, nullptr, filterGraph);
+
+    QString filterSpec;
+    if (speed > 2.0) {
+        filterSpec = QString("atempo=2.0,atempo=%1").arg(speed / 2.0);
+    } else if (speed < 0.5) {
+        filterSpec = QString("atempo=0.5,atempo=%1").arg(speed / 0.5);
+    } else {
+        filterSpec = QString("atempo=%1").arg(speed);
+    }
+
+    AVFilterInOut *outputs = avfilter_inout_alloc();
+    AVFilterInOut *inputs  = avfilter_inout_alloc();
+
+    outputs->name       = av_strdup("in");
+    outputs->filter_ctx = bufSrcCtx;
+    outputs->pad_idx    = 0;
+    outputs->next       = nullptr;
+
+    inputs->name       = av_strdup("out");
+    inputs->filter_ctx = bufSinkCtx;
+    inputs->pad_idx    = 0;
+    inputs->next       = nullptr;
+
+    avfilter_graph_parse_ptr(filterGraph, filterSpec.toUtf8().constData(), &inputs, &outputs, nullptr);
+    avfilter_graph_config(filterGraph, nullptr);
+
+    avfilter_inout_free(&inputs);
+    avfilter_inout_free(&outputs);
+}
+
+void AudioSourceContext::getSamples(double sourceTimeSec, int numFrames, float *outStereo, double speed) {
     int neededFloats = numFrames * 2;
     std::fill(outStereo, outStereo + neededFloats, 0.0f);
 
@@ -113,16 +167,61 @@ void AudioSourceContext::getSamples(double sourceTimeSec, int numFrames, float *
     }
 
     // 3. Extract exact PTS-stamped samples into output buffer
-    for (int i = 0; i < numFrames; ++i) {
-        double samplePts = requestStartPts + (static_cast<double>(i) / 48000.0);
-        for (const auto &chunk : decodedChunks) {
-            if (samplePts >= chunk.pts && samplePts < chunk.pts + chunk.duration) {
-                int sampleIdx = static_cast<int>((samplePts - chunk.pts) * 48000.0 + 0.5);
-                if (sampleIdx >= 0 && (sampleIdx * 2 + 1) < static_cast<int>(chunk.samples.size())) {
-                    outStereo[i * 2]     = chunk.samples[sampleIdx * 2];
-                    outStereo[i * 2 + 1] = chunk.samples[sampleIdx * 2 + 1];
+    if (std::abs(speed - 1.0) >= 0.001) {
+        if (!filterGraph || std::abs(currentSpeed - speed) >= 0.001 || needsSeek) {
+            setupAtempoFilter(speed);
+        }
+
+        int framesToFeed = static_cast<int>(numFrames * speed) + 2048; // enough to satisfy atempo
+        std::vector<float> inBuf(framesToFeed * 2, 0.0f);
+        
+        for (int i = 0; i < framesToFeed; ++i) {
+            double samplePts = requestStartPts + (static_cast<double>(i) / 48000.0);
+            for (const auto &chunk : decodedChunks) {
+                if (samplePts >= chunk.pts && samplePts < chunk.pts + chunk.duration) {
+                    int sampleIdx = static_cast<int>((samplePts - chunk.pts) * 48000.0 + 0.5);
+                    if (sampleIdx >= 0 && (sampleIdx * 2 + 1) < static_cast<int>(chunk.samples.size())) {
+                        inBuf[i * 2]     = chunk.samples[sampleIdx * 2];
+                        inBuf[i * 2 + 1] = chunk.samples[sampleIdx * 2 + 1];
+                    }
+                    break;
                 }
-                break;
+            }
+        }
+
+        AVFrame *frame = av_frame_alloc();
+        frame->nb_samples = framesToFeed;
+        frame->format = AV_SAMPLE_FMT_FLT;
+        av_channel_layout_default(&frame->ch_layout, 2);
+        frame->sample_rate = 48000;
+        av_frame_get_buffer(frame, 0);
+        memcpy(frame->extended_data[0], inBuf.data(), framesToFeed * 2 * sizeof(float));
+
+        if (av_buffersrc_add_frame(bufSrcCtx, frame) >= 0) {
+            AVFrame *outFrame = av_frame_alloc();
+            int pulled = 0;
+            while (pulled < numFrames && av_buffersink_get_frame(bufSinkCtx, outFrame) >= 0) {
+                int toCopy = std::min(outFrame->nb_samples, numFrames - pulled);
+                memcpy(outStereo + pulled * 2, outFrame->extended_data[0], toCopy * 2 * sizeof(float));
+                pulled += toCopy;
+                av_frame_unref(outFrame);
+            }
+            av_frame_free(&outFrame);
+        }
+        av_frame_free(&frame);
+        
+    } else {
+        for (int i = 0; i < numFrames; ++i) {
+            double samplePts = requestStartPts + (static_cast<double>(i) / 48000.0);
+            for (const auto &chunk : decodedChunks) {
+                if (samplePts >= chunk.pts && samplePts < chunk.pts + chunk.duration) {
+                    int sampleIdx = static_cast<int>((samplePts - chunk.pts) * 48000.0 + 0.5);
+                    if (sampleIdx >= 0 && (sampleIdx * 2 + 1) < static_cast<int>(chunk.samples.size())) {
+                        outStereo[i * 2]     = chunk.samples[sampleIdx * 2];
+                        outStereo[i * 2 + 1] = chunk.samples[sampleIdx * 2 + 1];
+                    }
+                    break;
+                }
             }
         }
     }
@@ -343,7 +442,7 @@ qint64 AudioEngine::readData(char *data, qint64 maxlen) {
             }
 
             double sourceOffset = clip.mediaStartOffsetSec + (std::max(0.0, currentSec - clipStart) * clip.speedMultiplier);
-            ctx->getSamples(sourceOffset, framesToRead, clipDecodedBuffer.data());
+            ctx->getSamples(sourceOffset, framesToRead, clipDecodedBuffer.data(), clip.speedMultiplier);
             lk.unlock();
 
             double gain = std::pow(10.0, clip.volumeDb / 20.0);

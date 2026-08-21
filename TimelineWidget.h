@@ -242,8 +242,16 @@ private:
     void drawPlayhead(QPainter &painter);
     void drawRazorLine(QPainter &painter);
 
-    void drawClipWaveform(QPainter &painter, const QRectF &rect, const QColor &color);
+    void drawClipWaveform(QPainter &painter, const QRectF &rect, const TimelineClip &clip);
     void drawClipFilmstrip(QPainter &painter, const QRectF &rect, const QColor &color);
+
+    struct WaveformCache {
+        QString filePath;
+        int     trackPxWidth = 0;  // cached at this pixel width
+        QVector<float> peaks;      // normalized 0.0-1.0 peak per pixel column
+    };
+    QMap<QString, WaveformCache> m_waveformCache;
+    QVector<float> buildWaveformPeaks(const QString &filePath, int numColumns);
 
     [[nodiscard]] double pixelToTime(double x) const;
     [[nodiscard]] double timeToPixel(double timeSec) const;

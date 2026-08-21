@@ -78,7 +78,7 @@ find_package(PkgConfig QUIET)
 set(FFMPEG_LIBRARIES "")
 set(FFMPEG_INCLUDE_DIRS "")
 
-set(FFMPEG_COMPONENTS avformat avcodec swscale avutil swresample)
+set(FFMPEG_COMPONENTS avformat avcodec swscale avutil swresample avfilter)
 
 if(PKG_CONFIG_FOUND)
     foreach(COMPONENT ${FFMPEG_COMPONENTS})
