@@ -18,8 +18,18 @@ Designed for speed, zero-latency playback, and precision timeline workflows on m
   - **Standard Editing Operations**: Copy (<kbd>⌘C</kbd>), Paste (<kbd>⌘V</kbd>), Duplicate (<kbd>⌘D</kbd>), and Delete (<kbd>⌫</kbd>).
   - **In / Out Point Range Marking (<kbd>I</kbd>, <kbd>O</kbd>, <kbd>Alt+X</kbd>)**.
   - **Timeline Markers (<kbd>M</kbd>)**.
-  - **Magnetic Snapping (<kbd>N</kbd>)**.
+  - **Magnetic Snapping (<kbd>S</kbd> / <kbd>N</kbd>)**.
   - **Independent Track Editing & Selective Linking (<kbd>⌘L</kbd> / <kbd>⌘⇧L</kbd>)**: Edit video and audio tracks independently by default, or multi-select and link them together on demand.
+
+### Multi-Format Video & Still Image Support
+- **Video Formats**: MP4, MOV, MKV, AVI, WebM.
+- **Image & Photo Formats**: PNG (with alpha transparency), JPEG/JPG, WEBP, BMP, TIFF, and GIF.
+- **Media Pool Drag-and-Drop**: Drag any imported video, audio, or photo asset directly onto any timeline track at any timestamp.
+
+### Real-Time OpenGL Multi-Layer Compositing
+- **Hardware-Accelerated GLSL Rendering**: Instantaneous multi-track layer compositing with 60 FPS playback.
+- **Alpha & Opacity Blending**: Smooth, real-time opacity fading (0% to 100%) for overlays, picture-in-picture, logos, and dissolved transitions.
+- **2D Affine Transforms**: Position X/Y, Uniform Scale (10% to 400%), and Rotation ($-180^\circ$ to $+180^\circ$).
 
 ### History & Command Management
 - **Full Undo / Redo Stack (<kbd>⌘Z</kbd> / <kbd>⌘⇧Z</kbd>)**: Native `QUndoStack` state snapshot architecture for instantaneous undo and redo across all timeline manipulations.
@@ -52,7 +62,6 @@ Designed for speed, zero-latency playback, and precision timeline workflows on m
 - **Per-Clip Audio Adjustments**: Master gain volume ($\pm 12\text{ dB}$) and stereo Pan ($-1.0$ to $+1.0$).
 
 ### Real-Time Inspector & Primary Color Grading
-- **2D Affine Transforms**: Position X/Y, Uniform Scale (10% to 400%), Rotation ($-180^\circ$ to $+180^\circ$), and Opacity (0% to 100%).
 - **Primary Color Grading Controls**:
   - Exposure ($\pm 1.0\text{ EV}$)
   - Contrast ($0.0$ to $2.0$)
@@ -75,36 +84,78 @@ Designed for speed, zero-latency playback, and precision timeline workflows on m
 
 ---
 
-## Keyboard Shortcuts
+## Keyboard Shortcuts & Mouse Controls
 
+### 1. Clip & Track Selection
+| Shortcut / Action | Function | Description |
+| :--- | :--- | :--- |
+| <kbd>Click</kbd> on Clip | **Single Clip Select** | Selects an individual clip and updates the Inspector. |
+| <kbd>Shift</kbd> + <kbd>Click</kbd> | **Multi-Track Multi-Select** | Selects multiple independent clips across any track simultaneously. |
+| <kbd>Ctrl</kbd> / <kbd>⌘</kbd> + <kbd>Click</kbd> | **Toggle Multi-Select** | Adds or removes individual clips from the current multi-selection. |
+| <kbd>Click</kbd> on Empty Track | **Deselect All** | Clears all active clip selections. |
+| <kbd>⌘L</kbd> / <kbd>Ctrl+L</kbd> | **Link / Unlink Selected** | Groups selected video and audio clips together for synchronized movement. |
+| <kbd>⌘⇧L</kbd> / <kbd>Ctrl+Shift+L</kbd> | **Toggle Linked Selection** | Toggles global linked selection mode on or off. |
+
+### 2. Timeline Navigation & Scrolling
+| Shortcut / Action | Function | Description |
+| :--- | :--- | :--- |
+| **Trackpad 2-Finger Swipe** | **Horizontal Scroll** | Smooth native horizontal side-to-side canvas scrolling. |
+| **Mouse Wheel** | **Horizontal Scroll** | Rolls the timeline viewport side-to-side. |
+| **Bottom Scrollbar** | **Scrollbar Drag** | Interactive handle to pan across long projects. |
+| **Middle-Click + Drag** | **Pan Canvas (Hand Tool)** | Grab and drag anywhere on the timeline to scroll freely. |
+| <kbd>Alt</kbd> / <kbd>Option</kbd> + **Left-Drag** | **Pan Canvas (Hand Tool)** | Alternative pan gesture for standard mice and trackpads. |
+| <kbd>Ctrl</kbd> / <kbd>⌘</kbd> + **Mouse Wheel** | **Cursor-Anchored Zoom** | Precision zoom in/out centered directly under the mouse pointer. |
+| <kbd>+</kbd> / <kbd>=</kbd> or <kbd>Ctrl++</kbd> | **Zoom In** | Expands timeline time resolution. |
+| <kbd>-</kbd> or <kbd>Ctrl+-</kbd> | **Zoom Out** | Contracts timeline time resolution. |
+| <kbd>Ctrl+0</kbd> / <kbd>⌘0</kbd> | **Fit to Window** | Resets zoom to display the full timeline project duration. |
+| <kbd>Home</kbd> | **Jump to Start** | Moves playhead to 00:00:00:00. |
+| <kbd>End</kbd> | **Jump to End** | Moves playhead to the end of the project duration. |
+| <kbd>←</kbd> / <kbd>→</kbd> | **Step Frame** | Steps playhead 1 frame backward / forward. |
+
+### 3. Editing & Trimming Tools
+| Shortcut / Action | Function | Description |
+| :--- | :--- | :--- |
+| <kbd>V</kbd> | **Selection Tool** | Default cursor for moving clips and dragging trim handles. |
+| <kbd>C</kbd> / <kbd>R</kbd> / <kbd>B</kbd> | **Razor (Cut) Tool** | Slices any clip under the mouse cursor with a single click. |
+| <kbd>⌘B</kbd> / <kbd>Ctrl+B</kbd> | **Split at Playhead** | Cuts the active clip(s) directly at current playhead position. |
+| <kbd>⌫</kbd> / <kbd>Delete</kbd> | **Delete Selected** | Removes selected clip(s) from the timeline. |
+| <kbd>⌘C</kbd> / <kbd>Ctrl+C</kbd> | **Copy Clip** | Copies selected clip to clipboard. |
+| <kbd>⌘V</kbd> / <kbd>Ctrl+V</kbd> | **Paste at Playhead** | Pastes clipboard clip at current playhead time. |
+| <kbd>⌘D</kbd> / <kbd>Ctrl+D</kbd> | **Duplicate Clip** | Duplicates selected clip directly adjacent on the timeline. |
+| **Drag Left / Right Clip Edge** | **Trim Head / Tail** | Adjusts in-point or out-point handles without shifting media offset. |
+| <kbd>S</kbd> / <kbd>N</kbd> | **Toggle Snapping** | Toggles magnetic snapping to clip edges, playhead, and markers. |
+
+### 4. Media Pool & Drag-and-Drop
+| Action | Function | Description |
+| :--- | :--- | :--- |
+| **Drag from Media Pool** | **Timeline Insert** | Drag any video, audio, or photo from the Media Pool list directly onto any track. |
+| **Drag from OS Explorer / Finder** | **Direct Import & Insert** | Drop media files directly from your desktop onto the timeline canvas. |
+| <kbd>W</kbd> | **Insert Active Media** | Inserts currently highlighted Media Pool asset at playhead. |
+| **Double-Click Media Pool Item** | **Preview Media** | Loads asset into viewport monitor. |
+
+### 5. Playback & In/Out Ranges
 | Shortcut | Action |
 | :--- | :--- |
-| <kbd>Space</kbd> | Play / Pause Playback |
-| <kbd>←</kbd> / <kbd>→</kbd> | Step 1 Frame Backward / Forward |
-| <kbd>Home</kbd> / <kbd>End</kbd> | Jump to Timeline Start / End |
-| <kbd>V</kbd> | Selection Tool |
-| <kbd>C</kbd> | Razor (Cut) Tool |
-| <kbd>⌘B</kbd> / <kbd>Ctrl+B</kbd> | Split Clip at Playhead |
-| <kbd>⌫</kbd> / <kbd>Delete</kbd> | Delete Selected Clip |
-| <kbd>⌘C</kbd> / <kbd>Ctrl+C</kbd> | Copy Selected Clip |
-| <kbd>⌘V</kbd> / <kbd>Ctrl+V</kbd> | Paste Clip at Playhead |
-| <kbd>⌘D</kbd> / <kbd>Ctrl+D</kbd> | Duplicate Selected Clip |
-| <kbd>⌘Z</kbd> / <kbd>Ctrl+Z</kbd> | Undo |
-| <kbd>⌘⇧Z</kbd> / <kbd>Ctrl+Y</kbd> | Redo |
-| <kbd>⌘L</kbd> / <kbd>Ctrl+L</kbd> | Link / Unlink Selected Clips |
-| <kbd>⌘⇧L</kbd> / <kbd>Ctrl+Shift+L</kbd> | Toggle Linked Selection Mode |
-| <kbd>N</kbd> | Toggle Magnetic Snapping |
-| <kbd>I</kbd> | Mark In Point |
-| <kbd>O</kbd> | Mark Out Point |
-| <kbd>Alt+X</kbd> | Clear In/Out Points |
-| <kbd>M</kbd> | Add Timeline Marker |
-| <kbd>W</kbd> | Insert Media Pool Clip at Playhead |
-| <kbd>⌘I</kbd> / <kbd>Ctrl+I</kbd> | Import Media Files |
-| <kbd>⌘E</kbd> / <kbd>Ctrl+E</kbd> | Export Video |
+| <kbd>Space</kbd> / <kbd>K</kbd> | Play / Pause Playback |
+| <kbd>J</kbd> | Shuttle Rewind (Reverse Speed Step) |
+| <kbd>L</kbd> | Shuttle Forward (Fast-Forward Speed Step) |
+| <kbd>I</kbd> | Mark In Point at Playhead |
+| <kbd>O</kbd> | Mark Out Point at Playhead |
+| <kbd>Alt+X</kbd> / <kbd>Option+X</kbd> | Clear In/Out Range Points |
+| <kbd>M</kbd> | Add Timeline Marker at Playhead |
+| <kbd>F</kbd> / <kbd>F11</kbd> | Toggle Fullscreen Viewport |
+
+### 6. Project & Application Management
+| Shortcut | Action |
+| :--- | :--- |
+| <kbd>⌘Z</kbd> / <kbd>Ctrl+Z</kbd> | Undo Timeline Action |
+| <kbd>⌘⇧Z</kbd> / <kbd>Ctrl+Y</kbd> | Redo Timeline Action |
+| <kbd>⌘I</kbd> / <kbd>Ctrl+I</kbd> | Import Media Files... |
+| <kbd>⌘E</kbd> / <kbd>Ctrl+E</kbd> | Open Export Video Dialog... |
 | <kbd>⌘S</kbd> / <kbd>Ctrl+S</kbd> | Save Project |
-| <kbd>⌘⇧S</kbd> / <kbd>Ctrl+Shift+S</kbd> | Save Project As |
-| <kbd>⌘O</kbd> / <kbd>Ctrl+O</kbd> | Open Project |
-| <kbd>⌘N</kbd> / <kbd>Ctrl+N</kbd> | New Project |
+| <kbd>⌘⇧S</kbd> / <kbd>Ctrl+Shift+S</kbd> | Save Project As... |
+| <kbd>⌘O</kbd> / <kbd>Ctrl+O</kbd> | Open Project... |
+| <kbd>⌘N</kbd> / <kbd>Ctrl+N</kbd> | Create New Project |
 
 ---
 
@@ -147,12 +198,12 @@ cmake --build build --parallel
 
 ### Windows (MSVC)
 ```powershell
-# Install FFmpeg via vcpkg
-vcpkg install ffmpeg[avcodec,avformat,swscale,swresample,avutil]:x64-windows
-
 # Configure and compile
-cmake -B build -S . -DCMAKE_BUILD_TYPE=Release -DCMAKE_TOOLCHAIN_FILE="C:/vcpkg/scripts/buildsystems/vcpkg.cmake"
+cmake -B build -S . -DCMAKE_BUILD_TYPE=Release
 cmake --build build --config Release --parallel
+
+# (Optional) Create standalone Windows Portable Bundle
+python bundle_win.py
 ```
 
 ---
