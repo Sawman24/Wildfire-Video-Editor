@@ -8,15 +8,17 @@
 #include <QDir>
 #include <QFileInfo>
 
-ExportDialog::ExportDialog(const QVector<TimelineClip> &clips, const QVector<TimelineTrack> &tracks, double totalDuration, QWidget *parent)
+ExportDialog::ExportDialog(const QVector<TimelineClip> &clips, const QVector<TimelineTrack> &tracks, double totalDuration, double inPointSec, double outPointSec, QWidget *parent)
     : QDialog(parent)
     , m_clips(clips)
     , m_tracks(tracks)
     , m_duration(totalDuration)
+    , m_inPointSec(inPointSec)
+    , m_outPointSec(outPointSec)
     , m_exporter(new VideoExporter(this))
 {
     setWindowTitle("Export Video");
-    resize(600, 390);
+    resize(600, 420);
     setModal(true);
 
     setupUi();
@@ -49,8 +51,38 @@ void ExportDialog::setupUi() {
     connect(m_formatCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, &ExportDialog::onFormatChanged);
     gridLayout->addWidget(m_formatCombo, 0, 1);
 
-    // 2. Resolution & Form Factor
-    gridLayout->addWidget(new QLabel("Resolution / Preset:", this), 1, 0);
+    // 2. Export Range
+    gridLayout->addWidget(new QLabel("Export Range:", this), 1, 0);
+    m_rangeCombo = new QComboBox(this);
+
+    double minClipStart = std::numeric_limits<double>::max();
+    double maxClipEnd = 0.0;
+    for (const auto &c : m_clips) {
+        minClipStart = std::min(minClipStart, c.startTimeSec);
+        maxClipEnd = std::max(maxClipEnd, c.startTimeSec + c.durationSec);
+    }
+    if (minClipStart > maxClipEnd) { minClipStart = 0.0; maxClipEnd = 10.0; }
+
+    bool hasInOut = (m_inPointSec >= 0.0 && m_outPointSec > m_inPointSec);
+    if (hasInOut) {
+        m_rangeCombo->addItem(QString("Marked In/Out Range (%1s to %2s — %3s)")
+            .arg(m_inPointSec, 0, 'f', 2)
+            .arg(m_outPointSec, 0, 'f', 2)
+            .arg(m_outPointSec - m_inPointSec, 0, 'f', 2), "inout");
+    }
+
+    m_rangeCombo->addItem(QString("Active Clips Span (%1s to %2s — %3s)")
+        .arg(minClipStart, 0, 'f', 2)
+        .arg(maxClipEnd, 0, 'f', 2)
+        .arg(maxClipEnd - minClipStart, 0, 'f', 2), "span");
+
+    m_rangeCombo->addItem(QString("Entire Timeline (00:00:00:00 to %1s)")
+        .arg(maxClipEnd, 0, 'f', 2), "timeline");
+
+    gridLayout->addWidget(m_rangeCombo, 1, 1);
+
+    // 3. Resolution & Form Factor
+    gridLayout->addWidget(new QLabel("Resolution / Preset:", this), 2, 0);
     m_resolutionCombo = new QComboBox(this);
     m_resolutionCombo->addItem("1920 × 1080 (16:9 1080p Full HD — YouTube, Desktop)", QSize(1920, 1080));
     m_resolutionCombo->addItem("1080 × 1920 (9:16 Vertical HD — TikTok, Reels, Shorts)", QSize(1080, 1920));
@@ -62,26 +94,26 @@ void ExportDialog::setupUi() {
     m_resolutionCombo->addItem("1280 × 720 (16:9 720p HD)", QSize(1280, 720));
     m_resolutionCombo->addItem("2560 × 1080 (21:9 UltraWide Cinema)", QSize(2560, 1080));
     m_resolutionCombo->addItem("1440 × 1080 (4:3 Classic Format)", QSize(1440, 1080));
-    gridLayout->addWidget(m_resolutionCombo, 1, 1);
+    gridLayout->addWidget(m_resolutionCombo, 2, 1);
 
-    // 3. Frame Rate
-    gridLayout->addWidget(new QLabel("Frame Rate:", this), 2, 0);
+    // 4. Frame Rate
+    gridLayout->addWidget(new QLabel("Frame Rate:", this), 3, 0);
     m_fpsCombo = new QComboBox(this);
     m_fpsCombo->addItem("30 fps", 30.0);
     m_fpsCombo->addItem("60 fps (Smooth)", 60.0);
     m_fpsCombo->addItem("24 fps (Cinematic)", 24.0);
-    gridLayout->addWidget(m_fpsCombo, 2, 1);
+    gridLayout->addWidget(m_fpsCombo, 3, 1);
 
-    // 4. Quality / Bitrate
-    gridLayout->addWidget(new QLabel("Quality Preset:", this), 3, 0);
+    // 5. Quality / Bitrate
+    gridLayout->addWidget(new QLabel("Quality Preset:", this), 4, 0);
     m_qualityCombo = new QComboBox(this);
     m_qualityCombo->addItem("High (16 Mbps)", static_cast<qint64>(16000000));
     m_qualityCombo->addItem("Medium (10 Mbps)", static_cast<qint64>(10000000));
     m_qualityCombo->addItem("Ultra / Master (32 Mbps)", static_cast<qint64>(32000000));
-    gridLayout->addWidget(m_qualityCombo, 3, 1);
+    gridLayout->addWidget(m_qualityCombo, 4, 1);
 
-    // 5. Output Path
-    gridLayout->addWidget(new QLabel("Destination File:", this), 4, 0);
+    // 6. Output Path
+    gridLayout->addWidget(new QLabel("Destination File:", this), 5, 0);
     QHBoxLayout *pathLayout = new QHBoxLayout();
     m_pathEdit = new QLineEdit(this);
     QString defaultMovies = QStandardPaths::writableLocation(QStandardPaths::MoviesLocation);
@@ -94,7 +126,7 @@ void ExportDialog::setupUi() {
 
     pathLayout->addWidget(m_pathEdit);
     pathLayout->addWidget(m_browseBtn);
-    gridLayout->addLayout(pathLayout, 4, 1);
+    gridLayout->addLayout(pathLayout, 5, 1);
 
     mainLayout->addLayout(gridLayout);
 
@@ -227,15 +259,30 @@ void ExportDialog::onStartExportClicked() {
         settings.videoCodec = AV_CODEC_ID_VP9;
     }
 
-    // Determine total export duration from last clip end
-    double maxClipEnd = 1.0;
+    // Determine export start time and duration based on selected range mode
+    QString rangeMode = m_rangeCombo->currentData().toString();
+    double minClipStart = std::numeric_limits<double>::max();
+    double maxClipEnd = 0.0;
     for (const auto &clip : m_clips) {
+        minClipStart = std::min(minClipStart, clip.startTimeSec);
         maxClipEnd = std::max(maxClipEnd, clip.startTimeSec + clip.durationSec);
     }
-    settings.durationSec = maxClipEnd;
+    if (minClipStart > maxClipEnd) { minClipStart = 0.0; maxClipEnd = 10.0; }
+
+    if (rangeMode == "inout" && m_inPointSec >= 0.0 && m_outPointSec > m_inPointSec) {
+        settings.startTimelineSec = m_inPointSec;
+        settings.durationSec = std::max(0.1, m_outPointSec - m_inPointSec);
+    } else if (rangeMode == "span") {
+        settings.startTimelineSec = minClipStart;
+        settings.durationSec = std::max(0.1, maxClipEnd - minClipStart);
+    } else {
+        settings.startTimelineSec = 0.0;
+        settings.durationSec = std::max(0.1, maxClipEnd);
+    }
 
     // Lock UI during export
     m_formatCombo->setEnabled(false);
+    m_rangeCombo->setEnabled(false);
     m_resolutionCombo->setEnabled(false);
     m_fpsCombo->setEnabled(false);
     m_qualityCombo->setEnabled(false);
@@ -268,6 +315,7 @@ void ExportDialog::onProgressChanged(int percent, double currentSec, double tota
 
 void ExportDialog::onExportFinished(bool success, const QString &message) {
     m_formatCombo->setEnabled(true);
+    m_rangeCombo->setEnabled(true);
     m_resolutionCombo->setEnabled(true);
     m_fpsCombo->setEnabled(true);
     m_qualityCombo->setEnabled(true);

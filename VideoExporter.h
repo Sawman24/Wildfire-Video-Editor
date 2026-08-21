@@ -27,6 +27,7 @@ struct ExportSettings {
     int64_t bitrate = 14000000; // 14 Mbps default
     AVCodecID videoCodec = AV_CODEC_ID_H264;
     QString formatName = "mp4"; // "mp4", "mov", "mkv", "webm"
+    double startTimelineSec = 0.0;
     double durationSec = 10.0;
 };
 

@@ -4,8 +4,17 @@
 #include <QPainter>
 #include <QTransform>
 #include <map>
+#include <deque>
+#include <vector>
 #include <algorithm>
 #include <cmath>
+
+// Structure for decoded audio chunks within the exporter
+struct ExportAudioChunk {
+    std::vector<float> samples; // 48kHz Stereo Float Interleaved
+    double pts = 0.0;
+    double duration = 0.0;
+};
 
 VideoExporter::VideoExporter(QObject *parent)
     : QObject(parent)
@@ -51,6 +60,8 @@ void VideoExporter::exportWorker(ExportSettings settings, QVector<TimelineClip> 
     // Helper decoder context cache for source clips
     struct SourceDecoder {
         AVFormatContext *formatCtx = nullptr;
+
+        // Video
         AVCodecContext  *codecCtx = nullptr;
         SwsContext      *swsCtx = nullptr;
         AVFrame         *rawFrame = nullptr;
@@ -66,6 +77,18 @@ void VideoExporter::exportWorker(ExportSettings settings, QVector<TimelineClip> 
         double           fps = 30.0;
         bool             isStillImage = false;
         QImage           stillImage;
+        QImage           lastDecodedImage;
+
+        // Audio
+        AVCodecContext  *audioCodecCtx = nullptr;
+        SwrContext      *audioSwrCtx = nullptr;
+        AVFrame         *rawAudioFrame = nullptr;
+        AVPacket        *audioPacket = nullptr;
+        int              audioStreamIdx = -1;
+        AVRational       audioTimeBase{0, 1};
+        int              audioSampleRate = 48000;
+        double           lastAudioPts = 0.0;
+        std::deque<ExportAudioChunk> audioChunks;
 
         ~SourceDecoder() {
             if (swsCtx) { sws_freeContext(swsCtx); swsCtx = nullptr; }
@@ -74,6 +97,12 @@ void VideoExporter::exportWorker(ExportSettings settings, QVector<TimelineClip> 
             if (rawFrame) { av_frame_free(&rawFrame); }
             if (packet) { av_packet_free(&packet); }
             if (codecCtx) { avcodec_free_context(&codecCtx); }
+
+            if (audioSwrCtx) { swr_free(&audioSwrCtx); audioSwrCtx = nullptr; }
+            if (rawAudioFrame) { av_frame_free(&rawAudioFrame); }
+            if (audioPacket) { av_packet_free(&audioPacket); }
+            if (audioCodecCtx) { avcodec_free_context(&audioCodecCtx); }
+
             if (formatCtx) { avformat_close_input(&formatCtx); }
         }
 
@@ -86,30 +115,39 @@ void VideoExporter::exportWorker(ExportSettings settings, QVector<TimelineClip> 
             int64_t targetPts = static_cast<int64_t>(sourceTime / av_q2d(timeBase));
             bool isSeq = (currentPts >= 0.0 && sourceTime >= currentPts && sourceTime < currentPts + 0.5);
             if (!isSeq) {
-                av_seek_frame(formatCtx, videoStreamIdx, targetPts, AVSEEK_FLAG_BACKWARD);
+                if (av_seek_frame(formatCtx, videoStreamIdx, targetPts, AVSEEK_FLAG_BACKWARD) < 0) {
+                    if (av_seek_frame(formatCtx, -1, static_cast<int64_t>(sourceTime * AV_TIME_BASE), AVSEEK_FLAG_BACKWARD) < 0) {
+                        av_seek_frame(formatCtx, videoStreamIdx, 0, AVSEEK_FLAG_BACKWARD);
+                    }
+                }
                 avcodec_flush_buffers(codecCtx);
                 currentPts = -1.0;
             }
 
-            int attempts = 80;
+            int attempts = 400; // Capable of seeking across full GOPs on long media
+            QImage latestImg;
+
             while (attempts-- > 0) {
                 if (avcodec_receive_frame(codecCtx, rawFrame) == 0) {
                     int64_t pts = rawFrame->best_effort_timestamp;
                     if (pts == AV_NOPTS_VALUE) pts = rawFrame->pts;
                     currentPts = (pts != AV_NOPTS_VALUE) ? (pts * av_q2d(timeBase)) : sourceTime;
 
+                    sws_scale(
+                        swsCtx,
+                        static_cast<const uint8_t *const *>(rawFrame->data),
+                        rawFrame->linesize,
+                        0,
+                        height,
+                        rgbFrame->data,
+                        rgbFrame->linesize
+                    );
+                    QImage img(rgbFrame->data[0], width, height, rgbFrame->linesize[0], QImage::Format_RGBA8888);
+                    latestImg = img.copy();
+                    lastDecodedImage = latestImg;
+
                     if (currentPts >= sourceTime - 0.05 || isSeq) {
-                        sws_scale(
-                            swsCtx,
-                            static_cast<const uint8_t *const *>(rawFrame->data),
-                            rawFrame->linesize,
-                            0,
-                            height,
-                            rgbFrame->data,
-                            rgbFrame->linesize
-                        );
-                        QImage img(rgbFrame->data[0], width, height, rgbFrame->linesize[0], QImage::Format_RGBA8888);
-                        return img.copy();
+                        return latestImg;
                     }
                 } else {
                     if (av_read_frame(formatCtx, packet) >= 0) {
@@ -122,7 +160,110 @@ void VideoExporter::exportWorker(ExportSettings settings, QVector<TimelineClip> 
                     }
                 }
             }
+
+            if (!latestImg.isNull()) return latestImg;
+            if (!lastDecodedImage.isNull()) return lastDecodedImage;
             return QImage();
+        }
+
+        void getAudioSamples(double sourcePtsSec, int numFrames, float *outStereo) {
+            int neededFloats = numFrames * 2;
+            std::fill(outStereo, outStereo + neededFloats, 0.0f);
+
+            if (!formatCtx || !audioCodecCtx || !audioSwrCtx) return;
+
+            double requestStartPts = sourcePtsSec;
+            double requestEndPts = sourcePtsSec + (static_cast<double>(numFrames) / 48000.0);
+
+            bool needsSeek = false;
+            if (audioChunks.empty()) {
+                needsSeek = true;
+            } else {
+                double bufferStart = audioChunks.front().pts;
+                double bufferEnd = audioChunks.back().pts + audioChunks.back().duration;
+                if (requestStartPts < bufferStart - 0.05 || requestStartPts > bufferEnd + 0.15) {
+                    needsSeek = true;
+                }
+            }
+
+            if (needsSeek) {
+                audioChunks.clear();
+                int64_t targetPts = static_cast<int64_t>(requestStartPts / av_q2d(audioTimeBase));
+                if (av_seek_frame(formatCtx, audioStreamIdx, targetPts, AVSEEK_FLAG_BACKWARD) < 0) {
+                    av_seek_frame(formatCtx, -1, static_cast<int64_t>(requestStartPts * AV_TIME_BASE), AVSEEK_FLAG_BACKWARD);
+                }
+                avcodec_flush_buffers(audioCodecCtx);
+                lastAudioPts = requestStartPts;
+            }
+
+            int attempts = 150;
+            while (attempts-- > 0) {
+                if (!audioChunks.empty() && (audioChunks.back().pts + audioChunks.back().duration >= requestEndPts)) {
+                    break;
+                }
+
+                int res = avcodec_receive_frame(audioCodecCtx, rawAudioFrame);
+                if (res == 0) {
+                    int64_t pts = rawAudioFrame->best_effort_timestamp;
+                    if (pts == AV_NOPTS_VALUE) pts = rawAudioFrame->pts;
+                    double framePts = (pts != AV_NOPTS_VALUE) ? (pts * av_q2d(audioTimeBase)) : lastAudioPts;
+
+                    int inRate = audioSampleRate > 0 ? audioSampleRate : 48000;
+                    int outSamplesEstimate = av_rescale_rnd(
+                        swr_get_delay(audioSwrCtx, 48000) + rawAudioFrame->nb_samples,
+                        48000,
+                        inRate,
+                        AV_ROUND_UP
+                    );
+
+                    std::vector<float> resampled(outSamplesEstimate * 2 + 1024, 0.0f);
+                    uint8_t *outPlanes[2] = { reinterpret_cast<uint8_t*>(resampled.data()), nullptr };
+
+                    int convertedCount = swr_convert(
+                        audioSwrCtx,
+                        outPlanes,
+                        outSamplesEstimate,
+                        const_cast<const uint8_t**>(rawAudioFrame->extended_data),
+                        rawAudioFrame->nb_samples
+                    );
+
+                    if (convertedCount > 0) {
+                        resampled.resize(convertedCount * 2);
+                        double chunkDur = static_cast<double>(convertedCount) / 48000.0;
+                        audioChunks.push_back({std::move(resampled), framePts, chunkDur});
+                        lastAudioPts = framePts + chunkDur;
+                    }
+                } else if (res == AVERROR(EAGAIN)) {
+                    if (av_read_frame(formatCtx, audioPacket) >= 0) {
+                        if (audioPacket->stream_index == audioStreamIdx) {
+                            avcodec_send_packet(audioCodecCtx, audioPacket);
+                        }
+                        av_packet_unref(audioPacket);
+                    } else {
+                        break;
+                    }
+                } else {
+                    break;
+                }
+            }
+
+            for (int i = 0; i < numFrames; ++i) {
+                double samplePts = requestStartPts + (static_cast<double>(i) / 48000.0);
+                for (const auto &chunk : audioChunks) {
+                    if (samplePts >= chunk.pts && samplePts < chunk.pts + chunk.duration) {
+                        int sampleIdx = static_cast<int>((samplePts - chunk.pts) * 48000.0 + 0.5);
+                        if (sampleIdx >= 0 && (sampleIdx * 2 + 1) < static_cast<int>(chunk.samples.size())) {
+                            outStereo[i * 2]     = chunk.samples[sampleIdx * 2];
+                            outStereo[i * 2 + 1] = chunk.samples[sampleIdx * 2 + 1];
+                        }
+                        break;
+                    }
+                }
+            }
+
+            while (!audioChunks.empty() && (audioChunks.front().pts + audioChunks.front().duration < requestStartPts - 0.2)) {
+                audioChunks.pop_front();
+            }
         }
     };
 
@@ -157,40 +298,88 @@ void VideoExporter::exportWorker(ExportSettings settings, QVector<TimelineClip> 
         if (avformat_find_stream_info(dec->formatCtx, nullptr) < 0) {
             return nullptr;
         }
+
+        // Find Video Stream
         for (unsigned int i = 0; i < dec->formatCtx->nb_streams; ++i) {
             if (dec->formatCtx->streams[i]->codecpar->codec_type == AVMEDIA_TYPE_VIDEO) {
                 dec->videoStreamIdx = static_cast<int>(i);
                 break;
             }
         }
-        if (dec->videoStreamIdx == -1) return nullptr;
 
-        AVStream *st = dec->formatCtx->streams[dec->videoStreamIdx];
-        dec->timeBase = st->time_base;
-        const AVCodec *codec = avcodec_find_decoder(st->codecpar->codec_id);
-        if (!codec) return nullptr;
+        if (dec->videoStreamIdx != -1) {
+            AVStream *st = dec->formatCtx->streams[dec->videoStreamIdx];
+            dec->timeBase = st->time_base;
+            const AVCodec *codec = avcodec_find_decoder(st->codecpar->codec_id);
+            if (codec) {
+                dec->codecCtx = avcodec_alloc_context3(codec);
+                if (dec->codecCtx) {
+                    avcodec_parameters_to_context(dec->codecCtx, st->codecpar);
+                    dec->codecCtx->thread_count = 0;
+                    if (avcodec_open2(dec->codecCtx, codec, nullptr) >= 0) {
+                        dec->width = dec->codecCtx->width;
+                        dec->height = dec->codecCtx->height;
+                        dec->rawFrame = av_frame_alloc();
+                        dec->rgbFrame = av_frame_alloc();
+                        dec->packet = av_packet_alloc();
 
-        dec->codecCtx = avcodec_alloc_context3(codec);
-        avcodec_parameters_to_context(dec->codecCtx, st->codecpar);
-        dec->codecCtx->thread_count = 0;
-        if (avcodec_open2(dec->codecCtx, codec, nullptr) < 0) return nullptr;
+                        int bufSz = av_image_get_buffer_size(AV_PIX_FMT_RGBA, dec->width, dec->height, 1);
+                        dec->rgbBuffer = static_cast<uint8_t *>(av_malloc(bufSz));
+                        av_image_fill_arrays(dec->rgbFrame->data, dec->rgbFrame->linesize, dec->rgbBuffer,
+                                             AV_PIX_FMT_RGBA, dec->width, dec->height, 1);
 
-        dec->width = dec->codecCtx->width;
-        dec->height = dec->codecCtx->height;
-        dec->rawFrame = av_frame_alloc();
-        dec->rgbFrame = av_frame_alloc();
-        dec->packet = av_packet_alloc();
+                        dec->swsCtx = sws_getContext(
+                            dec->width, dec->height, dec->codecCtx->pix_fmt,
+                            dec->width, dec->height, AV_PIX_FMT_RGBA,
+                            SWS_FAST_BILINEAR, nullptr, nullptr, nullptr
+                        );
+                    }
+                }
+            }
+        }
 
-        int bufSz = av_image_get_buffer_size(AV_PIX_FMT_RGBA, dec->width, dec->height, 1);
-        dec->rgbBuffer = static_cast<uint8_t *>(av_malloc(bufSz));
-        av_image_fill_arrays(dec->rgbFrame->data, dec->rgbFrame->linesize, dec->rgbBuffer,
-                             AV_PIX_FMT_RGBA, dec->width, dec->height, 1);
+        // Find Audio Stream
+        for (unsigned int i = 0; i < dec->formatCtx->nb_streams; ++i) {
+            if (dec->formatCtx->streams[i]->codecpar->codec_type == AVMEDIA_TYPE_AUDIO) {
+                dec->audioStreamIdx = static_cast<int>(i);
+                break;
+            }
+        }
 
-        dec->swsCtx = sws_getContext(
-            dec->width, dec->height, dec->codecCtx->pix_fmt,
-            dec->width, dec->height, AV_PIX_FMT_RGBA,
-            SWS_FAST_BILINEAR, nullptr, nullptr, nullptr
-        );
+        if (dec->audioStreamIdx != -1) {
+            AVStream *aSt = dec->formatCtx->streams[dec->audioStreamIdx];
+            dec->audioTimeBase = aSt->time_base;
+            const AVCodec *aCodec = avcodec_find_decoder(aSt->codecpar->codec_id);
+            if (aCodec) {
+                dec->audioCodecCtx = avcodec_alloc_context3(aCodec);
+                if (dec->audioCodecCtx) {
+                    avcodec_parameters_to_context(dec->audioCodecCtx, aSt->codecpar);
+                    if (avcodec_open2(dec->audioCodecCtx, aCodec, nullptr) >= 0) {
+                        dec->audioSampleRate = dec->audioCodecCtx->sample_rate;
+                        dec->rawAudioFrame = av_frame_alloc();
+                        dec->audioPacket = av_packet_alloc();
+
+                        AVChannelLayout outLayout;
+                        av_channel_layout_default(&outLayout, 2);
+
+                        swr_alloc_set_opts2(
+                            &dec->audioSwrCtx,
+                            &outLayout,
+                            AV_SAMPLE_FMT_FLT,
+                            48000,
+                            &dec->audioCodecCtx->ch_layout,
+                            dec->audioCodecCtx->sample_fmt,
+                            dec->audioCodecCtx->sample_rate,
+                            0,
+                            nullptr
+                        );
+                        if (dec->audioSwrCtx) {
+                            swr_init(dec->audioSwrCtx);
+                        }
+                    }
+                }
+            }
+        }
 
         auto *ptr = dec.get();
         decoders[path] = std::move(dec);
@@ -233,7 +422,7 @@ void VideoExporter::exportWorker(ExportSettings settings, QVector<TimelineClip> 
         return;
     }
 
-    // 3. Configure Encoder Context
+    // 3. Configure Video Encoder Context
     encoderCtx = avcodec_alloc_context3(encoder);
     encoderCtx->bit_rate = settings.bitrate;
     encoderCtx->width = settings.width;
@@ -277,7 +466,7 @@ void VideoExporter::exportWorker(ExportSettings settings, QVector<TimelineClip> 
     videoStream->time_base = encoderCtx->time_base;
     avcodec_parameters_from_context(videoStream->codecpar, encoderCtx);
 
-    // 4b. Configure Audio Encoder and Stream if audio clips exist
+    // 4b. Configure Audio Encoder and Stream
     bool hasAudioClips = false;
     for (const auto &c : clips) {
         if (c.isAudio) { hasAudioClips = true; break; }
@@ -291,9 +480,7 @@ void VideoExporter::exportWorker(ExportSettings settings, QVector<TimelineClip> 
     if (hasAudioClips) {
         enum AVCodecID audioCodecId = (settings.videoCodec == AV_CODEC_ID_VP9) ? AV_CODEC_ID_OPUS : AV_CODEC_ID_AAC;
         const AVCodec *audioEncoder = avcodec_find_encoder(audioCodecId);
-        if (!audioEncoder) {
-            audioEncoder = avcodec_find_encoder(AV_CODEC_ID_AAC);
-        }
+        if (!audioEncoder) audioEncoder = avcodec_find_encoder(AV_CODEC_ID_AAC);
 
         if (audioEncoder) {
             audioEncoderCtx = avcodec_alloc_context3(audioEncoder);
@@ -312,24 +499,15 @@ void VideoExporter::exportWorker(ExportSettings settings, QVector<TimelineClip> 
                 if (audioStream) {
                     audioStream->time_base = audioEncoderCtx->time_base;
                     avcodec_parameters_from_context(audioStream->codecpar, audioEncoderCtx);
-
                     audioFrame = av_frame_alloc();
                     audioFrame->nb_samples = audioEncoderCtx->frame_size > 0 ? audioEncoderCtx->frame_size : 1024;
                     audioFrame->format = audioEncoderCtx->sample_fmt;
                     av_channel_layout_copy(&audioFrame->ch_layout, &audioEncoderCtx->ch_layout);
                     av_frame_get_buffer(audioFrame, 0);
 
-                    swr_alloc_set_opts2(
-                        &audioSwrCtx,
-                        &audioEncoderCtx->ch_layout,
-                        audioEncoderCtx->sample_fmt,
-                        48000,
-                        &audioEncoderCtx->ch_layout,
-                        AV_SAMPLE_FMT_FLT,
-                        48000,
-                        0,
-                        nullptr
-                    );
+                    AVChannelLayout inLayout;
+                    av_channel_layout_default(&inLayout, 2);
+                    swr_alloc_set_opts2(&audioSwrCtx, &audioEncoderCtx->ch_layout, audioEncoderCtx->sample_fmt, 48000, &inLayout, AV_SAMPLE_FMT_FLT, 48000, 0, nullptr);
                     if (audioSwrCtx) swr_init(audioSwrCtx);
                 }
             }
@@ -339,6 +517,7 @@ void VideoExporter::exportWorker(ExportSettings settings, QVector<TimelineClip> 
     // 5. Open output file for writing
     if (!(outFormatCtx->oformat->flags & AVFMT_NOFILE)) {
         if (avio_open(&outFormatCtx->pb, settings.outputPath.toUtf8().constData(), AVIO_FLAG_WRITE) < 0) {
+            if (audioEncoderCtx) avcodec_free_context(&audioEncoderCtx);
             avcodec_free_context(&encoderCtx);
             avformat_free_context(outFormatCtx);
             m_exporting = false;
@@ -352,6 +531,7 @@ void VideoExporter::exportWorker(ExportSettings settings, QVector<TimelineClip> 
 
     if (avformat_write_header(outFormatCtx, nullptr) < 0) {
         if (outFormatCtx->pb) avio_closep(&outFormatCtx->pb);
+        if (audioEncoderCtx) avcodec_free_context(&audioEncoderCtx);
         avcodec_free_context(&encoderCtx);
         avformat_free_context(outFormatCtx);
         m_exporting = false;
@@ -367,20 +547,94 @@ void VideoExporter::exportWorker(ExportSettings settings, QVector<TimelineClip> 
     yuvFrame->width = settings.width;
     yuvFrame->height = settings.height;
     av_frame_get_buffer(yuvFrame, 0);
-
     outPacket = av_packet_alloc();
 
     int totalFrames = std::max(1, static_cast<int>(settings.durationSec * settings.fps));
 
-    // 7. Timeline Multi-Layer Render Loop
+    // Audio mixing state
+    int64_t audioSamplesWritten = 0;
+    int audioFrameSize = (audioFrame && audioEncoderCtx && audioEncoderCtx->frame_size > 0) ? audioEncoderCtx->frame_size : 1024;
+    std::vector<float> audioMixBuffer(audioFrameSize * 2, 0.0f);
+    std::vector<float> clipAudioBuffer(audioFrameSize * 2, 0.0f);
+
+    // 7. Timeline Multi-Layer Render Loop (Video + Interleaved Audio)
     for (int frameIdx = 0; frameIdx < totalFrames; ++frameIdx) {
         if (m_cancelRequested.load()) {
             break;
         }
 
-        double t = frameIdx / settings.fps;
+        double t = settings.startTimelineSec + (frameIdx / settings.fps);
 
-        // Render multi-track timeline canvas (from bottom track to top track)
+        // --- A. Render Interleaved Audio Packets up to current video timestamp ---
+        if (audioEncoderCtx && audioStream && audioFrame && audioSwrCtx) {
+            int64_t targetAudioSamples = static_cast<int64_t>((frameIdx + 1) * (48000.0 / settings.fps));
+            while (audioSamplesWritten < targetAudioSamples) {
+                std::fill(audioMixBuffer.begin(), audioMixBuffer.end(), 0.0f);
+                double tAudio = settings.startTimelineSec + (static_cast<double>(audioSamplesWritten) / 48000.0);
+                double durationChunk = static_cast<double>(audioFrameSize) / 48000.0;
+
+                // Check Solo track
+                bool hasSolo = false;
+                for (const auto &tr : tracks) {
+                    if (tr.isSolo && tr.isAudio) { hasSolo = true; break; }
+                }
+
+                for (const auto &c : clips) {
+                    if (!c.isAudio) continue;
+                    if (c.trackIndex < 0 || c.trackIndex >= tracks.size()) continue;
+                    if (tracks[c.trackIndex].isMuted) continue;
+                    if (hasSolo && !tracks[c.trackIndex].isSolo) continue;
+
+                    double clipStart = c.startTimeSec;
+                    double clipEnd = c.startTimeSec + c.durationSec;
+
+                    if (tAudio + durationChunk > clipStart && tAudio < clipEnd) {
+                        SourceDecoder *dec = getDecoder(c.filePath);
+                        if (!dec) continue;
+
+                        double sourceOffset = c.mediaStartOffsetSec + (std::max(0.0, tAudio - clipStart) * c.speedMultiplier);
+                        dec->getAudioSamples(sourceOffset, audioFrameSize, clipAudioBuffer.data());
+
+                        double gain = std::pow(10.0, c.volumeDb / 20.0);
+                        float panL = (c.pan > 0) ? (1.0f - static_cast<float>(c.pan)) : 1.0f;
+                        float panR = (c.pan < 0) ? (1.0f + static_cast<float>(c.pan)) : 1.0f;
+
+                        for (int i = 0; i < audioFrameSize; ++i) {
+                            double sampleTimelineSec = tAudio + (static_cast<double>(i) / 48000.0);
+                            if (sampleTimelineSec >= clipStart && sampleTimelineSec < clipEnd) {
+                                audioMixBuffer[i * 2]     += clipAudioBuffer[i * 2]     * static_cast<float>(gain) * panL;
+                                audioMixBuffer[i * 2 + 1] += clipAudioBuffer[i * 2 + 1] * static_cast<float>(gain) * panR;
+                            }
+                        }
+                    }
+                }
+
+                // Clamp audio mix
+                for (int i = 0; i < audioFrameSize * 2; ++i) {
+                    audioMixBuffer[i] = std::clamp(audioMixBuffer[i], -1.0f, 1.0f);
+                }
+
+                // Convert interleaved float to planar FLTP audioFrame
+                av_frame_make_writable(audioFrame);
+                const uint8_t *inPlanes[2] = { reinterpret_cast<const uint8_t*>(audioMixBuffer.data()), nullptr };
+                swr_convert(audioSwrCtx, audioFrame->data, audioFrame->nb_samples, inPlanes, audioFrameSize);
+
+                audioFrame->pts = audioSamplesWritten;
+
+                if (avcodec_send_frame(audioEncoderCtx, audioFrame) >= 0) {
+                    while (avcodec_receive_packet(audioEncoderCtx, outPacket) == 0) {
+                        av_packet_rescale_ts(outPacket, audioEncoderCtx->time_base, audioStream->time_base);
+                        outPacket->stream_index = audioStream->index;
+                        av_interleaved_write_frame(outFormatCtx, outPacket);
+                        av_packet_unref(outPacket);
+                    }
+                }
+
+                audioSamplesWritten += audioFrameSize;
+            }
+        }
+
+        // --- B. Render Video Frame Canvas ---
         QImage canvas(settings.width, settings.height, QImage::Format_RGBA8888);
         canvas.fill(Qt::black);
 
@@ -399,136 +653,111 @@ void VideoExporter::exportWorker(ExportSettings settings, QVector<TimelineClip> 
                     if (c.hasKeyframes && !c.keyframes.empty()) {
                         if (c.keyframes.size() == 1 || localTime <= c.keyframes.front().timeOffsetSec) {
                             const auto &kf = c.keyframes.front();
-                            interpClip.posX = kf.posX;
-                            interpClip.posY = kf.posY;
-                            interpClip.scale = kf.scale;
-                            interpClip.rotation = kf.rotation;
-                            interpClip.opacity = kf.opacity;
-                            interpClip.volumeDb = kf.volumeDb;
+                            interpClip.posX = kf.posX; interpClip.posY = kf.posY;
+                            interpClip.scale = kf.scale; interpClip.rotation = kf.rotation;
+                            interpClip.opacity = kf.opacity; interpClip.volumeDb = kf.volumeDb;
                         } else if (localTime >= c.keyframes.back().timeOffsetSec) {
                             const auto &kf = c.keyframes.back();
-                            interpClip.posX = kf.posX;
-                            interpClip.posY = kf.posY;
-                            interpClip.scale = kf.scale;
-                            interpClip.rotation = kf.rotation;
-                            interpClip.opacity = kf.opacity;
-                            interpClip.volumeDb = kf.volumeDb;
+                            interpClip.posX = kf.posX; interpClip.posY = kf.posY;
+                            interpClip.scale = kf.scale; interpClip.rotation = kf.rotation;
+                            interpClip.opacity = kf.opacity; interpClip.volumeDb = kf.volumeDb;
                         } else {
                             for (size_t i = 0; i < c.keyframes.size() - 1; ++i) {
-                                const auto &k0 = c.keyframes[i];
-                                const auto &k1 = c.keyframes[i + 1];
+                                const auto &k0 = c.keyframes[i]; const auto &k1 = c.keyframes[i + 1];
                                 if (localTime >= k0.timeOffsetSec && localTime <= k1.timeOffsetSec) {
                                     double span = k1.timeOffsetSec - k0.timeOffsetSec;
                                     double factor = (span > 1e-5) ? ((localTime - k0.timeOffsetSec) / span) : 0.0;
                                     double smoothT = factor * factor * (3.0 - 2.0 * factor);
-
                                     interpClip.posX = k0.posX + (k1.posX - k0.posX) * smoothT;
                                     interpClip.posY = k0.posY + (k1.posY - k0.posY) * smoothT;
                                     interpClip.scale = k0.scale + (k1.scale - k0.scale) * smoothT;
                                     interpClip.rotation = k0.rotation + (k1.rotation - k0.rotation) * smoothT;
                                     interpClip.opacity = k0.opacity + (k1.opacity - k0.opacity) * smoothT;
-                                    interpClip.volumeDb = k0.volumeDb + (k1.volumeDb - k0.volumeDb) * smoothT;
                                     break;
                                 }
                             }
                         }
                     }
 
-                    // 2. Transitions / Fades calculations
+                    // 2. Transitions
                     double transitionOpacity = 1.0;
                     if (c.fadeInDurationSec > 0.0 && localTime < c.fadeInDurationSec) {
                         double progress = std::clamp(localTime / c.fadeInDurationSec, 0.0, 1.0);
-                        if (c.fadeInType == TransitionType::CrossDissolve || c.fadeInType == TransitionType::DipToBlack) {
-                            transitionOpacity *= progress;
-                        } else if (c.fadeInType == TransitionType::DipToWhite) {
-                            transitionOpacity *= progress;
-                            interpClip.exposure = std::clamp(interpClip.exposure + (1.0 - progress) * 1.5, -1.0, 1.0);
-                        }
+                        if (c.fadeInType == TransitionType::CrossDissolve || c.fadeInType == TransitionType::DipToBlack) transitionOpacity *= progress;
+                        else if (c.fadeInType == TransitionType::DipToWhite) { transitionOpacity *= progress; interpClip.exposure = std::clamp(interpClip.exposure + (1.0 - progress) * 1.5, -1.0, 1.0); }
                     }
-
                     if (c.fadeOutDurationSec > 0.0 && localTime > (c.durationSec - c.fadeOutDurationSec)) {
                         double remainingSec = c.durationSec - localTime;
                         double progress = std::clamp(remainingSec / c.fadeOutDurationSec, 0.0, 1.0);
-                        if (c.fadeOutType == TransitionType::CrossDissolve || c.fadeOutType == TransitionType::DipToBlack) {
-                            transitionOpacity *= progress;
-                        } else if (c.fadeOutType == TransitionType::DipToWhite) {
-                            transitionOpacity *= progress;
-                            interpClip.exposure = std::clamp(interpClip.exposure + (1.0 - progress) * 1.5, -1.0, 1.0);
-                        }
+                        if (c.fadeOutType == TransitionType::CrossDissolve || c.fadeOutType == TransitionType::DipToBlack) transitionOpacity *= progress;
+                        else if (c.fadeOutType == TransitionType::DipToWhite) { transitionOpacity *= progress; interpClip.exposure = std::clamp(interpClip.exposure + (1.0 - progress) * 1.5, -1.0, 1.0); }
                     }
-
                     interpClip.opacity *= transitionOpacity;
 
-                    // 3. Speed & Direction Source Time Calculation
+                    // 3. Extract decoded frame with PTS tracking
                     double clipProgress = localTime / std::max(0.001, c.durationSec);
-                    if (c.isReversed) {
-                        clipProgress = 1.0 - clipProgress;
-                    }
+                    if (c.isReversed) clipProgress = 1.0 - clipProgress;
                     double sourceTime = c.mediaStartOffsetSec + clipProgress * (c.durationSec * c.speedMultiplier);
 
                     QImage clipFrame = dec->getFrameAt(sourceTime);
                     if (clipFrame.isNull()) continue;
 
-                    // Apply Primary Color Grading to clipFrame
-                    if (interpClip.exposure != 0.0 || interpClip.contrast != 1.0 || interpClip.saturation != 1.0 || interpClip.temperature != 0.0 || interpClip.tint != 0.0) {
-                        float expMul = std::pow(2.0f, static_cast<float>(interpClip.exposure));
+                    // 4. Primary Color Grading & Exposure
+                    if (std::abs(interpClip.exposure) > 0.01 || std::abs(interpClip.contrast - 1.0) > 0.01 ||
+                        std::abs(interpClip.saturation - 1.0) > 0.01 || std::abs(interpClip.temperature) > 0.01 ||
+                        std::abs(interpClip.tint) > 0.01) {
+
+                        QImage gradedImg = clipFrame.copy();
+                        float expFactor = std::pow(2.0f, static_cast<float>(interpClip.exposure));
                         float contrast = static_cast<float>(interpClip.contrast);
                         float sat = static_cast<float>(interpClip.saturation);
-                        float temp = static_cast<float>(interpClip.temperature) * 0.12f;
-                        float tintVal = static_cast<float>(interpClip.tint) * 0.12f;
+                        float tempR = 1.0f + static_cast<float>(interpClip.temperature) * 0.3f;
+                        float tempB = 1.0f - static_cast<float>(interpClip.temperature) * 0.3f;
+                        float tintG = 1.0f - static_cast<float>(interpClip.tint) * 0.3f;
+                        float tintM = 1.0f + static_cast<float>(interpClip.tint) * 0.3f;
 
-                        int w = clipFrame.width();
-                        int h = clipFrame.height();
-                        for (int y = 0; y < h; ++y) {
-                            QRgb *scanline = reinterpret_cast<QRgb*>(clipFrame.scanLine(y));
-                            for (int x = 0; x < w; ++x) {
-                                QRgb p = scanline[x];
-                                int a = qAlpha(p);
-                                if (a == 0) continue;
+                        for (int y = 0; y < gradedImg.height(); ++y) {
+                            uchar *scanline = gradedImg.scanLine(y);
+                            for (int x = 0; x < gradedImg.width(); ++x) {
+                                int offset = x * 4;
+                                float r = scanline[offset]     / 255.0f;
+                                float g = scanline[offset + 1] / 255.0f;
+                                float b = scanline[offset + 2] / 255.0f;
 
-                                float r = qRed(p) / 255.0f;
-                                float g = qGreen(p) / 255.0f;
-                                float b = qBlue(p) / 255.0f;
+                                // Exposure
+                                r *= expFactor; g *= expFactor; b *= expFactor;
 
-                                // 1. Exposure
-                                r *= expMul;
-                                g *= expMul;
-                                b *= expMul;
+                                // Temperature / Tint
+                                r *= tempR; g *= tintG; b *= (tempB * tintM);
 
-                                // 2. Contrast
+                                // Contrast
                                 r = (r - 0.5f) * contrast + 0.5f;
                                 g = (g - 0.5f) * contrast + 0.5f;
                                 b = (b - 0.5f) * contrast + 0.5f;
 
-                                // 3. Saturation (Rec.709 Luma)
+                                // Rec.709 Saturation
                                 float luma = 0.2126f * r + 0.7152f * g + 0.0722f * b;
                                 r = luma + sat * (r - luma);
                                 g = luma + sat * (g - luma);
                                 b = luma + sat * (b - luma);
 
-                                // 4. Temp & Tint
-                                r += temp;
-                                b -= temp;
-                                g += tintVal;
-
-                                int ir = std::clamp(static_cast<int>(r * 255.0f + 0.5f), 0, 255);
-                                int ig = std::clamp(static_cast<int>(g * 255.0f + 0.5f), 0, 255);
-                                int ib = std::clamp(static_cast<int>(b * 255.0f + 0.5f), 0, 255);
-
-                                scanline[x] = qRgba(ir, ig, ib, a);
+                                scanline[offset]     = static_cast<uchar>(std::clamp(r * 255.0f, 0.0f, 255.0f));
+                                scanline[offset + 1] = static_cast<uchar>(std::clamp(g * 255.0f, 0.0f, 255.0f));
+                                scanline[offset + 2] = static_cast<uchar>(std::clamp(b * 255.0f, 0.0f, 255.0f));
                             }
                         }
+                        clipFrame = gradedImg;
                     }
 
-                    // Render onto canvas with 2D Affine Transform and Opacity
+                    // 5. Transform & Composite onto timeline canvas
                     QPainter painter(&canvas);
-                    painter.setRenderHint(QPainter::SmoothPixmapTransform);
                     painter.setRenderHint(QPainter::Antialiasing);
+                    painter.setRenderHint(QPainter::SmoothPixmapTransform);
 
+                    double baseW = settings.width;
+                    double baseH = settings.height;
                     float targetAspect = static_cast<float>(settings.width) / static_cast<float>(settings.height);
                     float clipAspect = static_cast<float>(clipFrame.width()) / static_cast<float>(clipFrame.height());
-                    float baseW = settings.width;
-                    float baseH = settings.height;
                     if (targetAspect > clipAspect) {
                         baseW = settings.height * clipAspect;
                     } else {
@@ -552,31 +781,16 @@ void VideoExporter::exportWorker(ExportSettings settings, QVector<TimelineClip> 
 
         // Convert canvas RGBA to yuvFrame YUV420P
         av_frame_make_writable(yuvFrame);
-
         if (!swsCtx) {
-            swsCtx = sws_getContext(
-                settings.width, settings.height, AV_PIX_FMT_RGBA,
-                settings.width, settings.height, AV_PIX_FMT_YUV420P,
-                SWS_BICUBIC, nullptr, nullptr, nullptr
-            );
+            swsCtx = sws_getContext(settings.width, settings.height, AV_PIX_FMT_RGBA, settings.width, settings.height, AV_PIX_FMT_YUV420P, SWS_BICUBIC, nullptr, nullptr, nullptr);
         }
-
         const uint8_t *srcData[4] = { canvas.constBits(), nullptr, nullptr, nullptr };
         int srcLinesize[4] = { static_cast<int>(canvas.bytesPerLine()), 0, 0, 0 };
-
-        sws_scale(
-            swsCtx,
-            srcData,
-            srcLinesize,
-            0,
-            settings.height,
-            yuvFrame->data,
-            yuvFrame->linesize
-        );
+        sws_scale(swsCtx, srcData, srcLinesize, 0, settings.height, yuvFrame->data, yuvFrame->linesize);
 
         yuvFrame->pts = frameIdx;
 
-        // Encode Frame
+        // Encode Video Frame
         if (avcodec_send_frame(encoderCtx, yuvFrame) >= 0) {
             while (avcodec_receive_packet(encoderCtx, outPacket) == 0) {
                 av_packet_rescale_ts(outPacket, encoderCtx->time_base, videoStream->time_base);
@@ -595,13 +809,24 @@ void VideoExporter::exportWorker(ExportSettings settings, QVector<TimelineClip> 
         }
     }
 
-    // 8. Flush Encoder
+    // 8. Flush Video Encoder
     avcodec_send_frame(encoderCtx, nullptr);
     while (avcodec_receive_packet(encoderCtx, outPacket) == 0) {
         av_packet_rescale_ts(outPacket, encoderCtx->time_base, videoStream->time_base);
         outPacket->stream_index = videoStream->index;
         av_interleaved_write_frame(outFormatCtx, outPacket);
         av_packet_unref(outPacket);
+    }
+
+    // 8b. Flush Audio Encoder
+    if (audioEncoderCtx && audioStream) {
+        avcodec_send_frame(audioEncoderCtx, nullptr);
+        while (avcodec_receive_packet(audioEncoderCtx, outPacket) == 0) {
+            av_packet_rescale_ts(outPacket, audioEncoderCtx->time_base, audioStream->time_base);
+            outPacket->stream_index = audioStream->index;
+            av_interleaved_write_frame(outFormatCtx, outPacket);
+            av_packet_unref(outPacket);
+        }
     }
 
     av_write_trailer(outFormatCtx);

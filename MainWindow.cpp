@@ -1175,7 +1175,7 @@ void MainWindow::onSpeedIndexChanged(int index) {
 
 void MainWindow::onExportClicked() {
     pausePlayback();
-    ExportDialog dialog(m_timeline->clips(), m_timeline->tracks(), m_timeline->duration(), this);
+    ExportDialog dialog(m_timeline->clips(), m_timeline->tracks(), m_timeline->duration(), m_timeline->inPoint(), m_timeline->outPoint(), this);
     dialog.exec();
 }
 
