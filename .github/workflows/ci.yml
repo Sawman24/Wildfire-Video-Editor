@@ -90,6 +90,7 @@ jobs:
             libavcodec-dev \
             libswscale-dev \
             libswresample-dev \
+            libavfilter-dev \
             libavutil-dev
 
       - name: Configure CMake (Linux)

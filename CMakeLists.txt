@@ -187,6 +187,17 @@ if(APPLE)
         MACOSX_BUNDLE_BUNDLE_VERSION "${PROJECT_VERSION}"
         MACOSX_BUNDLE_SHORT_VERSION_STRING "${PROJECT_VERSION_MAJOR}.${PROJECT_VERSION_MINOR}"
     )
+elseif(WIN32)
+    # WIN32 flag sets the Windows GUI subsystem — no console window appears at startup.
+    # Qt provides the WinMain entry-point shim automatically via Qt6::Widgets.
+    add_executable(WildfireVideoEditor WIN32
+        ${SOURCES}
+        ${HEADERS}
+        app_win.rc       # Windows version info + embedded application manifest
+    )
+    set_target_properties(WildfireVideoEditor PROPERTIES
+        WIN32_EXECUTABLE TRUE
+    )
 else()
     add_executable(WildfireVideoEditor
         ${SOURCES}
