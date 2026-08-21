@@ -151,20 +151,25 @@ void VideoViewport::setupShaders() {
 
             // 1. Exposure Adjustment
             color.rgb *= pow(2.0, u_exposure);
+            color.rgb = clamp(color.rgb, 0.0, 1.0); // clamp before contrast to prevent amplification
 
-            // 2. Contrast Adjustment
+            // 2. Contrast Adjustment (pivot at 0.5)
             color.rgb = (color.rgb - 0.5) * u_contrast + 0.5;
 
             // 3. Saturation (Rec.709 Luma Weighting)
             float luma = dot(color.rgb, vec3(0.2126, 0.7152, 0.0722));
             color.rgb = mix(vec3(luma), color.rgb, u_saturation);
 
-            // 4. Color Temperature & Tint Shift
+            // 4. Color Temperature (warm = more red/less blue)
             color.r += u_temperature * 0.12;
             color.b -= u_temperature * 0.12;
-            color.g += u_tint * 0.12;
 
-            // 5. Layer Alpha & Opacity
+            // 5. Tint (positive = magenta: more red+blue, less green; negative = green)
+            color.r += u_tint * 0.06;
+            color.g -= u_tint * 0.12;
+            color.b += u_tint * 0.06;
+
+            // 6. Layer Alpha & Opacity
             color.a *= u_opacity;
 
             FragColor = clamp(color, 0.0, 1.0);

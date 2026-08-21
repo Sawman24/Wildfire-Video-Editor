@@ -108,15 +108,23 @@ MainWindow::MainWindow(QWidget *parent)
         int newId = m_timeline->addClip(clip);
         m_timeline->selectClip(newId);
 
-        // If dropped a video file with audio onto a video track, create paired audio clip on Audio 1
+        // If dropped a video file with audio onto a video track, create paired audio clip on the first audio track
         if (!isAudioTrack && !isPhoto && m_audioEngine && m_audioEngine->hasAudioStream(filePath)) {
-            TimelineClip audioClip = clip;
-            audioClip.name = info.fileName() + " [Audio]";
-            audioClip.trackIndex = 2; // Track A1
-            audioClip.isAudio = true;
-            audioClip.color = QColor(16, 185, 129);
-            audioClip.linkedGroupId = groupId;
-            m_timeline->addClip(audioClip);
+            // Find the first audio track — don't hardcode index 2
+            int firstAudioTrack = -1;
+            const auto &tracks = m_timeline->tracks();
+            for (int ti = 0; ti < tracks.size(); ++ti) {
+                if (tracks[ti].isAudio) { firstAudioTrack = ti; break; }
+            }
+            if (firstAudioTrack >= 0) {
+                TimelineClip audioClip = clip;
+                audioClip.name = info.fileName() + " [Audio]";
+                audioClip.trackIndex = firstAudioTrack;
+                audioClip.isAudio = true;
+                audioClip.color = QColor(16, 185, 129);
+                audioClip.linkedGroupId = groupId;
+                m_timeline->addClip(audioClip);
+            }
         }
 
         pushUndoSnapshot("Insert Clip from Media Pool");
@@ -776,10 +784,9 @@ void MainWindow::onTimelineClipSelected(int clipId) {
     Q_UNUSED(clipId);
     auto clip = m_timeline->getSelectedClip();
     m_inspector->setClip(clip);
-    if (clip.has_value()) {
-        m_viewport->setClipRenderParams(clip->posX, clip->posY, clip->scale, clip->rotation, clip->opacity,
-                                       clip->exposure, clip->contrast, clip->saturation, clip->temperature, clip->tint);
-    }
+    // Viewport layers are always rebuilt from clip data in syncTimelinePlayback —
+    // no need to patch a single layer here.
+    syncTimelinePlayback(m_timeline->playheadPosition());
 }
 
 void MainWindow::pushUndoSnapshot(const QString &actionName) {
@@ -959,13 +966,20 @@ void MainWindow::onInsertMediaAtPlayhead() {
     m_timeline->addClip(clip);
 
     if (m_audioEngine && m_audioEngine->hasAudioStream(filePath)) {
-        TimelineClip audioClip = clip;
-        audioClip.name = info.fileName() + " [Audio]";
-        audioClip.trackIndex = 2; // Track A1
-        audioClip.isAudio = true;
-        audioClip.color = QColor(16, 185, 129);
-        audioClip.linkedGroupId = groupId;
-        m_timeline->addClip(audioClip);
+        int firstAudioTrack = -1;
+        const auto &tracks = m_timeline->tracks();
+        for (int ti = 0; ti < tracks.size(); ++ti) {
+            if (tracks[ti].isAudio) { firstAudioTrack = ti; break; }
+        }
+        if (firstAudioTrack >= 0) {
+            TimelineClip audioClip = clip;
+            audioClip.name = info.fileName() + " [Audio]";
+            audioClip.trackIndex = firstAudioTrack;
+            audioClip.isAudio = true;
+            audioClip.color = QColor(16, 185, 129);
+            audioClip.linkedGroupId = groupId;
+            m_timeline->addClip(audioClip);
+        }
     }
 
     pushUndoSnapshot("Insert Clip");
@@ -1032,15 +1046,22 @@ void MainWindow::loadMediaFile(const QString &filePath, bool insertToTimeline) {
             clip.linkedGroupId = groupId;
             m_timeline->addClip(clip);
 
-            // 2. Auto-create Paired Audio Clip on Track A1 (for video files with audio)
+            // 2. Auto-create Paired Audio Clip on first audio track (for video files with audio)
             if (!isPhoto && m_audioEngine && m_audioEngine->hasAudioStream(filePath)) {
-                TimelineClip audioClip = clip;
-                audioClip.name = info.fileName() + " [Audio]";
-                audioClip.trackIndex = 2; // Track A1
-                audioClip.isAudio = true;
-                audioClip.color = QColor(16, 185, 129);
-                audioClip.linkedGroupId = groupId;
-                m_timeline->addClip(audioClip);
+                int firstAudioTrack = -1;
+                const auto &tracks = m_timeline->tracks();
+                for (int ti = 0; ti < tracks.size(); ++ti) {
+                    if (tracks[ti].isAudio) { firstAudioTrack = ti; break; }
+                }
+                if (firstAudioTrack >= 0) {
+                    TimelineClip audioClip = clip;
+                    audioClip.name = info.fileName() + " [Audio]";
+                    audioClip.trackIndex = firstAudioTrack;
+                    audioClip.isAudio = true;
+                    audioClip.color = QColor(16, 185, 129);
+                    audioClip.linkedGroupId = groupId;
+                    m_timeline->addClip(audioClip);
+                }
             }
         }
     }
