@@ -831,9 +831,14 @@ void MainWindow::pausePlayback() {
 }
 
 void MainWindow::onPlaybackTimerTick() {
-    qint64 elapsedMs = m_elapsedTimer.restart();
-    double deltaSec = (elapsedMs / 1000.0) * m_playbackSpeed;
-    double nextPos = m_timeline->playheadPosition() + deltaSec;
+    double nextPos = 0.0;
+    if (m_audioEngine && m_audioEngine->isPlaying()) {
+        nextPos = m_audioEngine->currentPlaybackTime();
+    } else {
+        qint64 elapsedMs = m_elapsedTimer.restart();
+        double deltaSec = (elapsedMs / 1000.0) * m_playbackSpeed;
+        nextPos = m_timeline->playheadPosition() + deltaSec;
+    }
 
     if (nextPos >= m_timeline->duration()) {
         nextPos = m_timeline->duration();

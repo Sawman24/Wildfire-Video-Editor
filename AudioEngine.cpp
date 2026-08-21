@@ -293,21 +293,47 @@ void AudioEngine::setTimelineComposition(const QVector<TimelineClip> &clips, con
 }
 
 void AudioEngine::startPlayback(double startTimelineSec) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_playbackStartTimelineSec = startTimelineSec;
     m_currentTimelineSec = startTimelineSec;
+    m_audioBaseUSecs = m_audioSink ? m_audioSink->processedUSecs() : 0;
+    for (auto &pair : m_contexts) {
+        pair.second->currentPts = -1.0;
+        pair.second->sampleQueue.clear();
+    }
     m_isPlaying = true;
 }
 
 void AudioEngine::pausePlayback() {
     m_isPlaying = false;
+    std::lock_guard<std::mutex> lock(m_mutex);
+    for (auto &pair : m_contexts) {
+        pair.second->sampleQueue.clear();
+    }
 }
 
 void AudioEngine::seekPlayback(double timelineSec) {
-    m_currentTimelineSec = timelineSec;
     std::lock_guard<std::mutex> lock(m_mutex);
+    m_playbackStartTimelineSec = timelineSec;
+    m_currentTimelineSec = timelineSec;
+    m_audioBaseUSecs = m_audioSink ? m_audioSink->processedUSecs() : 0;
     for (auto &pair : m_contexts) {
         pair.second->currentPts = -1.0;
         pair.second->sampleQueue.clear();
     }
+}
+
+double AudioEngine::currentPlaybackTime() const {
+    if (!m_isPlaying.load()) {
+        return m_currentTimelineSec.load();
+    }
+    if (m_audioSink) {
+        qint64 processed = m_audioSink->processedUSecs() - m_audioBaseUSecs.load();
+        if (processed >= 0) {
+            return m_playbackStartTimelineSec.load() + (processed / 1000000.0);
+        }
+    }
+    return m_currentTimelineSec.load();
 }
 
 qint64 AudioEngine::readData(char *data, qint64 maxlen) {

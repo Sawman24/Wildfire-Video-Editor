@@ -64,6 +64,9 @@ public:
     void pausePlayback();
     void seekPlayback(double timelineSec);
 
+    double currentPlaybackTime() const;
+    bool isPlaying() const { return m_isPlaying.load(); }
+
     // QIODevice interface for QAudioSink
     qint64 readData(char *data, qint64 maxlen) override;
     qint64 writeData(const char *data, qint64 len) override { Q_UNUSED(data); Q_UNUSED(len); return 0; }
@@ -78,12 +81,14 @@ private:
     std::unique_ptr<QAudioSink> m_audioSink;
     QAudioFormat                m_audioFormat;
 
-    std::mutex                  m_mutex;
+    mutable std::mutex          m_mutex;
     std::map<QString, std::shared_ptr<AudioSourceContext>> m_contexts;
 
     QVector<TimelineClip>       m_clips;
     QVector<TimelineTrack>      m_tracks;
 
     std::atomic<double>         m_currentTimelineSec{0.0};
+    std::atomic<double>         m_playbackStartTimelineSec{0.0};
+    std::atomic<qint64>         m_audioBaseUSecs{0};
     std::atomic<bool>           m_isPlaying{false};
 };
