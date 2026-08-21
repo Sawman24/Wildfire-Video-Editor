@@ -816,7 +816,7 @@ void MainWindow::startPlayback() {
 
     if (m_audioEngine) {
         m_audioEngine->setTimelineComposition(m_timeline->clips(), m_timeline->tracks());
-        m_audioEngine->startPlayback(m_timeline->playheadPosition());
+        m_audioEngine->startPlayback(m_timeline->playheadPosition(), m_playbackSpeed);
     }
 }
 

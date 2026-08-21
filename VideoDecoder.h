@@ -24,6 +24,7 @@ extern "C" {
 struct DecodedFrame {
     QImage image;
     double pts = 0.0;
+    double duration = 0.0;
     QString filePath;
 };
 

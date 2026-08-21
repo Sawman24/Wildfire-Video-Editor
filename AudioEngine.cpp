@@ -8,7 +8,7 @@ AudioSourceContext::~AudioSourceContext() {
 }
 
 void AudioSourceContext::cleanup() {
-    sampleQueue.clear();
+    decodedChunks.clear();
     if (swrCtx) {
         swr_free(&swrCtx);
         swrCtx = nullptr;
@@ -26,7 +26,7 @@ void AudioSourceContext::cleanup() {
         avformat_close_input(&formatCtx);
     }
     audioStreamIdx = -1;
-    currentPts = -1.0;
+    lastDecodedPts = 0.0;
 }
 
 void AudioSourceContext::getSamples(double sourceTimeSec, int numFrames, float *outStereo) {
@@ -35,85 +35,49 @@ void AudioSourceContext::getSamples(double sourceTimeSec, int numFrames, float *
 
     if (!formatCtx || !codecCtx || !swrCtx) return;
 
-    // Check if we need to seek (first read or jump > 0.3s)
-    bool needsSeek = (currentPts < 0.0 || std::abs(sourceTimeSec - currentPts) > 0.3);
-    if (needsSeek) {
-        sampleQueue.clear();
-        int64_t targetPts = static_cast<int64_t>(sourceTimeSec / av_q2d(timeBase));
-        av_seek_frame(formatCtx, audioStreamIdx, targetPts, AVSEEK_FLAG_BACKWARD);
-        avcodec_flush_buffers(codecCtx);
-        currentPts = sourceTimeSec;
+    double requestStartPts = sourceTimeSec;
+    double requestEndPts = sourceTimeSec + (static_cast<double>(numFrames) / 48000.0);
 
-        // Discard pre-roll frames before sourceTimeSec
-        bool aligned = false;
-        int seekAttempts = 60;
-        while (!aligned && seekAttempts-- > 0) {
-            int res = avcodec_receive_frame(codecCtx, rawFrame);
-            if (res == 0) {
-                int64_t fPts = rawFrame->best_effort_timestamp;
-                if (fPts == AV_NOPTS_VALUE) fPts = rawFrame->pts;
-                double frameStartSec = (fPts != AV_NOPTS_VALUE) ? (fPts * av_q2d(timeBase)) : sourceTimeSec;
-                double frameDurSec = static_cast<double>(rawFrame->nb_samples) / (sampleRate > 0 ? sampleRate : 48000);
-                double frameEndSec = frameStartSec + frameDurSec;
-
-                if (frameEndSec < sourceTimeSec - 0.02) {
-                    // Frame is completely before target, discard
-                    continue;
-                }
-
-                // Resample this frame
-                int outSamplesEstimate = av_rescale_rnd(
-                    swr_get_delay(swrCtx, 48000) + rawFrame->nb_samples,
-                    48000,
-                    sampleRate > 0 ? sampleRate : 48000,
-                    AV_ROUND_UP
-                );
-
-                std::vector<float> resampled(outSamplesEstimate * 2 + 1024, 0.0f);
-                uint8_t *outPlanes[2] = { reinterpret_cast<uint8_t*>(resampled.data()), nullptr };
-
-                int convertedCount = swr_convert(
-                    swrCtx,
-                    outPlanes,
-                    outSamplesEstimate,
-                    const_cast<const uint8_t**>(rawFrame->extended_data),
-                    rawFrame->nb_samples
-                );
-
-                if (convertedCount > 0) {
-                    int skipSamples = 0;
-                    if (sourceTimeSec > frameStartSec) {
-                        skipSamples = std::clamp(static_cast<int>((sourceTimeSec - frameStartSec) * 48000.0), 0, convertedCount);
-                    }
-                    for (int i = skipSamples * 2; i < convertedCount * 2; ++i) {
-                        sampleQueue.push_back(resampled[i]);
-                    }
-                    aligned = true;
-                }
-            } else if (res == AVERROR(EAGAIN)) {
-                if (av_read_frame(formatCtx, packet) >= 0) {
-                    if (packet->stream_index == audioStreamIdx) {
-                        avcodec_send_packet(codecCtx, packet);
-                    }
-                    av_packet_unref(packet);
-                } else {
-                    break;
-                }
-            } else {
-                break;
-            }
+    // 1. Check if decodedChunks covers the requested PTS range
+    bool needsSeek = false;
+    if (decodedChunks.empty()) {
+        needsSeek = true;
+    } else {
+        double bufferStart = decodedChunks.front().pts;
+        double bufferEnd = decodedChunks.back().pts + decodedChunks.back().duration;
+        if (requestStartPts < bufferStart - 0.05 || requestStartPts > bufferEnd + 0.15) {
+            needsSeek = true;
         }
     }
 
-    // Decode until sampleQueue has enough frames
-    int attempts = 40;
-    while (sampleQueue.size() < static_cast<size_t>(neededFloats) && attempts-- > 0) {
+    if (needsSeek) {
+        decodedChunks.clear();
+        int64_t targetPts = static_cast<int64_t>(requestStartPts / av_q2d(timeBase));
+        if (av_seek_frame(formatCtx, audioStreamIdx, targetPts, AVSEEK_FLAG_BACKWARD) < 0) {
+            av_seek_frame(formatCtx, -1, static_cast<int64_t>(requestStartPts * AV_TIME_BASE), AVSEEK_FLAG_BACKWARD);
+        }
+        avcodec_flush_buffers(codecCtx);
+        lastDecodedPts = requestStartPts;
+    }
+
+    // 2. Decode packets until decodedChunks covers through requestEndPts
+    int attempts = 150;
+    while (attempts-- > 0) {
+        if (!decodedChunks.empty() && (decodedChunks.back().pts + decodedChunks.back().duration >= requestEndPts)) {
+            break;
+        }
+
         int res = avcodec_receive_frame(codecCtx, rawFrame);
         if (res == 0) {
+            int64_t pts = rawFrame->best_effort_timestamp;
+            if (pts == AV_NOPTS_VALUE) pts = rawFrame->pts;
+            double framePts = (pts != AV_NOPTS_VALUE) ? (pts * av_q2d(timeBase)) : lastDecodedPts;
+
+            int inSampleRate = sampleRate > 0 ? sampleRate : 48000;
             int outSamplesEstimate = av_rescale_rnd(
                 swr_get_delay(swrCtx, 48000) + rawFrame->nb_samples,
                 48000,
-                sampleRate > 0 ? sampleRate : 48000,
+                inSampleRate,
                 AV_ROUND_UP
             );
 
@@ -129,9 +93,10 @@ void AudioSourceContext::getSamples(double sourceTimeSec, int numFrames, float *
             );
 
             if (convertedCount > 0) {
-                for (int i = 0; i < convertedCount * 2; ++i) {
-                    sampleQueue.push_back(resampled[i]);
-                }
+                resampled.resize(convertedCount * 2);
+                double chunkDur = static_cast<double>(convertedCount) / 48000.0;
+                decodedChunks.push_back({std::move(resampled), framePts, chunkDur, ""});
+                lastDecodedPts = framePts + chunkDur;
             }
         } else if (res == AVERROR(EAGAIN)) {
             if (av_read_frame(formatCtx, packet) >= 0) {
@@ -140,23 +105,32 @@ void AudioSourceContext::getSamples(double sourceTimeSec, int numFrames, float *
                 }
                 av_packet_unref(packet);
             } else {
-                break;
+                break; // EOF
             }
         } else {
             break;
         }
     }
 
-    for (int i = 0; i < neededFloats; ++i) {
-        if (!sampleQueue.empty()) {
-            outStereo[i] = sampleQueue.front();
-            sampleQueue.pop_front();
-        } else {
-            outStereo[i] = 0.0f;
+    // 3. Extract exact PTS-stamped samples into output buffer
+    for (int i = 0; i < numFrames; ++i) {
+        double samplePts = requestStartPts + (static_cast<double>(i) / 48000.0);
+        for (const auto &chunk : decodedChunks) {
+            if (samplePts >= chunk.pts && samplePts < chunk.pts + chunk.duration) {
+                int sampleIdx = static_cast<int>((samplePts - chunk.pts) * 48000.0 + 0.5);
+                if (sampleIdx >= 0 && (sampleIdx * 2 + 1) < static_cast<int>(chunk.samples.size())) {
+                    outStereo[i * 2]     = chunk.samples[sampleIdx * 2];
+                    outStereo[i * 2 + 1] = chunk.samples[sampleIdx * 2 + 1];
+                }
+                break;
+            }
         }
     }
 
-    currentPts = sourceTimeSec + (numFrames / 48000.0);
+    // 4. Prune expired chunks (older than 0.2s before requestStartPts)
+    while (!decodedChunks.empty() && (decodedChunks.front().pts + decodedChunks.front().duration < requestStartPts - 0.2)) {
+        decodedChunks.pop_front();
+    }
 }
 
 AudioEngine::AudioEngine(QObject *parent)
@@ -292,48 +266,34 @@ void AudioEngine::setTimelineComposition(const QVector<TimelineClip> &clips, con
     m_tracks = tracks;
 }
 
-void AudioEngine::startPlayback(double startTimelineSec) {
+void AudioEngine::startPlayback(double startTimelineSec, double speed) {
     std::lock_guard<std::mutex> lock(m_mutex);
-    m_playbackStartTimelineSec = startTimelineSec;
-    m_currentTimelineSec = startTimelineSec;
-    m_audioBaseUSecs = m_audioSink ? m_audioSink->processedUSecs() : 0;
+    m_clock.start(startTimelineSec, speed);
+    m_audioStreamTimeSec = startTimelineSec;
     for (auto &pair : m_contexts) {
-        pair.second->currentPts = -1.0;
-        pair.second->sampleQueue.clear();
+        pair.second->decodedChunks.clear();
     }
-    m_isPlaying = true;
 }
 
 void AudioEngine::pausePlayback() {
-    m_isPlaying = false;
+    m_clock.pause();
     std::lock_guard<std::mutex> lock(m_mutex);
     for (auto &pair : m_contexts) {
-        pair.second->sampleQueue.clear();
+        pair.second->decodedChunks.clear();
     }
 }
 
 void AudioEngine::seekPlayback(double timelineSec) {
     std::lock_guard<std::mutex> lock(m_mutex);
-    m_playbackStartTimelineSec = timelineSec;
-    m_currentTimelineSec = timelineSec;
-    m_audioBaseUSecs = m_audioSink ? m_audioSink->processedUSecs() : 0;
+    m_clock.setTime(timelineSec);
+    m_audioStreamTimeSec = timelineSec;
     for (auto &pair : m_contexts) {
-        pair.second->currentPts = -1.0;
-        pair.second->sampleQueue.clear();
+        pair.second->decodedChunks.clear();
     }
 }
 
 double AudioEngine::currentPlaybackTime() const {
-    if (!m_isPlaying.load()) {
-        return m_currentTimelineSec.load();
-    }
-    if (m_audioSink) {
-        qint64 processed = m_audioSink->processedUSecs() - m_audioBaseUSecs.load();
-        if (processed >= 0) {
-            return m_playbackStartTimelineSec.load() + (processed / 1000000.0);
-        }
-    }
-    return m_currentTimelineSec.load();
+    return m_clock.currentTime();
 }
 
 qint64 AudioEngine::readData(char *data, qint64 maxlen) {
@@ -343,11 +303,11 @@ qint64 AudioEngine::readData(char *data, qint64 maxlen) {
     float *outBuffer = reinterpret_cast<float *>(data);
     std::fill(outBuffer, outBuffer + totalSamples, 0.0f);
 
-    if (!m_isPlaying.load() || framesToRead <= 0) {
+    if (!m_clock.isPlaying() || framesToRead <= 0) {
         return maxlen;
     }
 
-    double currentSec = m_currentTimelineSec.load();
+    double currentSec = m_audioStreamTimeSec.load();
     double durationChunk = static_cast<double>(framesToRead) / 48000.0;
 
     std::unique_lock<std::mutex> lock(m_mutex);
@@ -382,7 +342,7 @@ qint64 AudioEngine::readData(char *data, qint64 maxlen) {
                 continue;
             }
 
-            double sourceOffset = clip.mediaStartOffsetSec + std::max(0.0, currentSec - clipStart);
+            double sourceOffset = clip.mediaStartOffsetSec + (std::max(0.0, currentSec - clipStart) * clip.speedMultiplier);
             ctx->getSamples(sourceOffset, framesToRead, clipDecodedBuffer.data());
             lk.unlock();
 
@@ -414,7 +374,7 @@ qint64 AudioEngine::readData(char *data, qint64 maxlen) {
         sumSqR += r * r;
     }
 
-    m_currentTimelineSec = currentSec + durationChunk;
+    m_audioStreamTimeSec = currentSec + durationChunk;
 
     // Calculate RMS dB
     float rmsL = std::sqrt(sumSqL / std::max(1, framesToRead));

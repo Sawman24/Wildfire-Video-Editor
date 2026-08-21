@@ -26,6 +26,15 @@ extern "C" {
 
 #include "TimelineWidget.h"
 
+#include "MasterClock.h"
+
+struct DecodedAudioChunk {
+    std::vector<float> samples; // Interleaved stereo floats (48000 Hz)
+    double pts = 0.0;           // Source PTS in seconds
+    double duration = 0.0;      // Duration in seconds = (samples.size() / 2) / 48000.0
+    QString filePath;
+};
+
 struct AudioSourceContext {
     AVFormatContext *formatCtx = nullptr;
     AVCodecContext  *codecCtx = nullptr;
@@ -37,8 +46,8 @@ struct AudioSourceContext {
     int              sampleRate = 48000;
     int              channels = 2;
     double           duration = 0.0;
-    double           currentPts = -1.0;
-    std::deque<float> sampleQueue;
+    double           lastDecodedPts = 0.0;
+    std::deque<DecodedAudioChunk> decodedChunks;
 
     ~AudioSourceContext();
     void cleanup();
@@ -47,7 +56,7 @@ struct AudioSourceContext {
 
 /**
  * @brief High-performance real-time audio playback, decoding, resampling,
- * and multi-track mixing engine.
+ * and multi-track mixing engine with presentation time stamp (PTS) alignment.
  */
 class AudioEngine : public QIODevice {
     Q_OBJECT
@@ -60,12 +69,13 @@ public:
     bool getAudioInfo(const QString &filePath, double &duration, int &sampleRate, int &channels);
 
     void setTimelineComposition(const QVector<TimelineClip> &clips, const QVector<TimelineTrack> &tracks);
-    void startPlayback(double startTimelineSec);
+    void startPlayback(double startTimelineSec, double speed = 1.0);
     void pausePlayback();
     void seekPlayback(double timelineSec);
 
     double currentPlaybackTime() const;
-    bool isPlaying() const { return m_isPlaying.load(); }
+    bool isPlaying() const { return m_clock.isPlaying(); }
+    MasterClock& clock() { return m_clock; }
 
     // QIODevice interface for QAudioSink
     qint64 readData(char *data, qint64 maxlen) override;
@@ -87,8 +97,6 @@ private:
     QVector<TimelineClip>       m_clips;
     QVector<TimelineTrack>      m_tracks;
 
-    std::atomic<double>         m_currentTimelineSec{0.0};
-    std::atomic<double>         m_playbackStartTimelineSec{0.0};
-    std::atomic<qint64>         m_audioBaseUSecs{0};
-    std::atomic<bool>           m_isPlaying{false};
+    MasterClock                 m_clock;
+    std::atomic<double>         m_audioStreamTimeSec{0.0};
 };

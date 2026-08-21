@@ -328,7 +328,7 @@ bool VideoDecoder::decodeFrameInternal(StreamDecoderContext *ctx, double targetT
             latestDecoded = imgCopy;
             ctx->lastDecodedImage = imgCopy;
 
-            m_frameBuffer.push_back({imgCopy, currentSec, ctx->filePath});
+            m_frameBuffer.push_back({imgCopy, currentSec, frameDuration, ctx->filePath});
             if (m_frameBuffer.size() > MAX_BUFFERED_FRAMES) {
                 m_frameBuffer.pop_front();
             }
