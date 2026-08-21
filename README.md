@@ -122,6 +122,7 @@ Designed for speed, zero-latency playback, and precision timeline workflows on m
 | <kbd>⌘C</kbd> / <kbd>Ctrl+C</kbd> | **Copy Clip** | Copies selected clip to clipboard. |
 | <kbd>⌘V</kbd> / <kbd>Ctrl+V</kbd> | **Paste at Playhead** | Pastes clipboard clip at current playhead time. |
 | <kbd>⌘D</kbd> / <kbd>Ctrl+D</kbd> | **Duplicate Clip** | Duplicates selected clip directly adjacent on the timeline. |
+| <kbd>[</kbd> | **Snap to Previous (Left)** | Snaps selected clip(s) flush to the end of the closest track or clip to the left. |
 | **Drag Left / Right Clip Edge** | **Trim Head / Tail** | Adjusts in-point or out-point handles without shifting media offset. |
 | <kbd>S</kbd> / <kbd>N</kbd> | **Toggle Snapping** | Toggles magnetic snapping to clip edges, playhead, and markers. |
 

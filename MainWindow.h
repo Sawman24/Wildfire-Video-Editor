@@ -76,6 +76,7 @@ private slots:
     void onCopyClipClicked();
     void onPasteClipClicked();
     void onDuplicateClipClicked();
+    void onSnapSelectedToPreviousLeftClicked();
     void onSnappingToggled(bool checked);
     void onAddVideoTrackClicked();
     void onAddAudioTrackClicked();

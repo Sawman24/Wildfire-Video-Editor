@@ -458,6 +458,93 @@ bool TimelineWidget::splitAtPlayhead() {
     return splitAny;
 }
 
+bool TimelineWidget::snapSelectedClipsToPreviousLeft() {
+    QSet<int> targetIds;
+    if (!m_selectedClipIds.isEmpty()) {
+        targetIds = m_selectedClipIds;
+    } else if (m_selectedClipId != -1) {
+        targetIds.insert(m_selectedClipId);
+    }
+
+    if (targetIds.isEmpty()) return false;
+
+    // Include linked clips if linked selection is active
+    if (m_linkedSelectionEnabled) {
+        QVector<int> baseIds = targetIds.values();
+        for (int id : baseIds) {
+            QVector<int> linked = getLinkedClipIds(id);
+            for (int lid : linked) {
+                targetIds.insert(lid);
+            }
+        }
+    }
+
+    // 1. Gather all selected clip pointers and find the earliest start time
+    double minStartTime = std::numeric_limits<double>::max();
+    QSet<int> involvedTracks;
+    QVector<TimelineClip*> selectedClips;
+
+    for (auto &clip : m_clips) {
+        if (targetIds.contains(clip.id)) {
+            selectedClips.push_back(&clip);
+            involvedTracks.insert(clip.trackIndex);
+            if (clip.startTimeSec < minStartTime) {
+                minStartTime = clip.startTimeSec;
+            }
+        }
+    }
+
+    if (selectedClips.isEmpty()) return false;
+
+    // 2. For each involved track, find the latest end time of unselected clips that precede the selection
+    double targetSnapTime = 0.0;
+    bool foundPrecedingClip = false;
+
+    for (const auto &clip : m_clips) {
+        if (targetIds.contains(clip.id)) continue; // Skip selected clips
+
+        if (involvedTracks.contains(clip.trackIndex)) {
+            double clipEnd = clip.startTimeSec + clip.durationSec;
+            // Only consider clips that end at or before the selection's start time (with slight epsilon)
+            if (clipEnd <= minStartTime + 0.001) {
+                if (clipEnd > targetSnapTime) {
+                    targetSnapTime = clipEnd;
+                    foundPrecedingClip = true;
+                }
+            }
+        }
+    }
+
+    // If no preceding clip on the same tracks, also check all other tracks for the closest preceding boundary
+    if (!foundPrecedingClip) {
+        for (const auto &clip : m_clips) {
+            if (targetIds.contains(clip.id)) continue;
+            double clipEnd = clip.startTimeSec + clip.durationSec;
+            if (clipEnd <= minStartTime + 0.001) {
+                if (clipEnd > targetSnapTime) {
+                    targetSnapTime = clipEnd;
+                    foundPrecedingClip = true;
+                }
+            }
+        }
+    }
+
+    double delta = minStartTime - targetSnapTime;
+    if (delta <= 0.0001) {
+        return false; // Already snapped flush
+    }
+
+    // 3. Shift all selected clips to the left by delta
+    for (auto *clipPtr : selectedClips) {
+        clipPtr->startTimeSec = std::max(0.0, clipPtr->startTimeSec - delta);
+        emit clipMoved(clipPtr->id, clipPtr->trackIndex, clipPtr->startTimeSec);
+    }
+
+    emit timelineModified();
+    update();
+    return true;
+}
+
 void TimelineWidget::restoreSnapshot(const QVector<TimelineClip> &clips, const QVector<TimelineTrack> &tracks) {
     m_clips = clips;
     m_tracks = tracks;

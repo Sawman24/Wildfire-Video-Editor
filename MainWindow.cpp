@@ -67,6 +67,10 @@ MainWindow::MainWindow(QWidget *parent)
             m_timeline->setLinkedSelectionEnabled(!m_timeline->isLinkedSelectionEnabled());
         }
     }, Qt::WindowShortcut);
+
+    new QShortcut(QKeySequence("["), this, [this]() {
+        onSnapSelectedToPreviousLeftClicked();
+    }, Qt::WindowShortcut);
     connect(m_timeline, &TimelineWidget::mediaDropped, this, [this](const QString &filePath, int trackIdx, double dropTime) {
         if (filePath.isEmpty()) return;
         QFileInfo info(filePath);
@@ -370,6 +374,11 @@ void MainWindow::setupTimelineToolbar(QWidget *container, QVBoxLayout *parentLay
     connect(m_snapBtn, &QPushButton::toggled, this, &MainWindow::onSnappingToggled);
     tbLayout->addWidget(m_snapBtn);
 
+    QPushButton *snapLeftBtn = new QPushButton("Snap Left", toolbar);
+    snapLeftBtn->setToolTip("Snap selected clip(s) flush to the end of the closest track/clip to the left ([)");
+    connect(snapLeftBtn, &QPushButton::clicked, this, &MainWindow::onSnapSelectedToPreviousLeftClicked);
+    tbLayout->addWidget(snapLeftBtn);
+
     m_linkBtn = new QPushButton("Link", toolbar);
     m_linkBtn->setCheckable(true);
     m_linkBtn->setChecked(true);
@@ -516,6 +525,7 @@ void MainWindow::setupMenus() {
     editMenu->addAction("&Link / Unlink Selected", QKeySequence(Qt::CTRL | Qt::Key_L), this, [this]() {
         m_timeline->toggleLinkSelectedClips();
     });
+    editMenu->addAction("&Snap Selected to Previous Clip (Left)", QKeySequence("["), this, &MainWindow::onSnapSelectedToPreviousLeftClicked);
     editMenu->addSeparator();
     editMenu->addAction("Split at &Playhead", QKeySequence(Qt::CTRL | Qt::Key_B), this, &MainWindow::onSplitAtPlayheadClicked);
     editMenu->addAction("&Delete Selected", QKeySequence::Delete, this, &MainWindow::onDeleteSelectedClicked);
@@ -894,6 +904,13 @@ void MainWindow::onDuplicateClipClicked() {
     }
 }
 
+void MainWindow::onSnapSelectedToPreviousLeftClicked() {
+    if (m_timeline->snapSelectedClipsToPreviousLeft()) {
+        pushUndoSnapshot("Snap to Previous Clip");
+        statusBar()->showMessage("Snapped selected clip(s) flush to preceding clip/track on the left.", 2000);
+    }
+}
+
 void MainWindow::onSnappingToggled(bool checked) {
     m_timeline->setSnappingEnabled(checked);
 }
@@ -1251,6 +1268,9 @@ void MainWindow::keyPressEvent(QKeyEvent *event) {
         } else {
             m_timeline->toggleLinkSelectedClips();
         }
+        event->accept();
+    } else if (event->key() == Qt::Key_BracketLeft) {
+        onSnapSelectedToPreviousLeftClicked();
         event->accept();
     } else if (event->key() == Qt::Key_V && !hasCtrlOrMeta) {
         onSelectToolClicked();

@@ -196,6 +196,7 @@ public:
     bool deleteSelectedClip();
     bool splitClip(int clipId, double splitTimeSec);
     bool splitAtPlayhead();
+    bool snapSelectedClipsToPreviousLeft();
 
     // Snapshot & Undo/Redo
     void restoreSnapshot(const QVector<TimelineClip> &clips, const QVector<TimelineTrack> &tracks);
