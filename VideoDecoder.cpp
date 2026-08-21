@@ -195,48 +195,65 @@ StreamDecoderContext* VideoDecoder::getOrCreateContext(const QString &filePath) 
 }
 
 bool VideoDecoder::requestFrame(const QString &filePath, double sourceTimestampSec) {
-    std::lock_guard<std::mutex> lock(m_mutex);
+    // --- 1. Cache lookup (brief global lock) ---
+    std::unique_lock<std::mutex> cacheLock(m_mutex);
 
     StreamDecoderContext *ctx = getOrCreateContext(filePath);
     if (!ctx) return false;
 
     if (ctx->isStillImage) {
+        cacheLock.unlock();
         emit frameReady(ctx->stillImage, sourceTimestampSec);
         return true;
     }
 
-    // 1. Instant Cache Hit Check
     double frameTolerance = 0.05;
     for (const auto &cached : m_frameBuffer) {
         if (cached.filePath == filePath && std::abs(cached.pts - sourceTimestampSec) <= frameTolerance) {
+            cacheLock.unlock();
             emit frameReady(cached.image, cached.pts);
             return true;
         }
     }
 
+    // --- 2. Decode under per-context lock (releases global lock first) ---
+    std::mutex &ctxMutex = ctx->decodeMutex;
+    cacheLock.unlock();
+
+    std::lock_guard<std::mutex> decodeLock(ctxMutex);
     return decodeFrameInternal(ctx, sourceTimestampSec);
 }
 
 QImage VideoDecoder::getFrame(const QString &filePath, double sourceTimestampSec) {
-    std::lock_guard<std::mutex> lock(m_mutex);
+    // --- 1. Cache lookup (brief global lock) ---
+    std::unique_lock<std::mutex> cacheLock(m_mutex);
 
     StreamDecoderContext *ctx = getOrCreateContext(filePath);
     if (!ctx) return QImage();
 
     if (ctx->isStillImage) {
-        return ctx->stillImage;
+        QImage img = ctx->stillImage;
+        cacheLock.unlock();
+        return img;
     }
 
-    // 1. Instant Cache Hit Check
     double frameTolerance = 0.05;
     for (const auto &cached : m_frameBuffer) {
         if (cached.filePath == filePath && std::abs(cached.pts - sourceTimestampSec) <= frameTolerance) {
-            return cached.image;
+            QImage img = cached.image;
+            cacheLock.unlock();
+            return img;
         }
     }
 
-    // 2. Decode frame
+    // --- 2. Decode under per-context lock ---
+    std::mutex &ctxMutex = ctx->decodeMutex;
+    cacheLock.unlock();
+
+    std::lock_guard<std::mutex> decodeLock(ctxMutex);
+
     if (decodeFrameInternal(ctx, sourceTimestampSec)) {
+        std::lock_guard<std::mutex> cacheReadLock(m_mutex);
         for (auto it = m_frameBuffer.rbegin(); it != m_frameBuffer.rend(); ++it) {
             if (it->filePath == filePath) {
                 return it->image;
@@ -247,21 +264,22 @@ QImage VideoDecoder::getFrame(const QString &filePath, double sourceTimestampSec
         }
     }
 
-    // 3. Fallback: return closest cached frame or last decoded image for this file
+    // --- 3. Fallback ---
     if (!ctx->lastDecodedImage.isNull()) {
         return ctx->lastDecodedImage;
     }
+    std::lock_guard<std::mutex> cacheReadLock2(m_mutex);
     for (auto it = m_frameBuffer.rbegin(); it != m_frameBuffer.rend(); ++it) {
         if (it->filePath == filePath) {
             return it->image;
         }
     }
-
     return QImage();
 }
 
 void VideoDecoder::prefetch(const QString &filePath, double sourceTimestampSec) {
-    std::lock_guard<std::mutex> lock(m_mutex);
+    // --- 1. Cache lookup (brief global lock) ---
+    std::unique_lock<std::mutex> cacheLock(m_mutex);
 
     StreamDecoderContext *ctx = getOrCreateContext(filePath);
     if (!ctx || ctx->isStillImage) return;
@@ -269,10 +287,15 @@ void VideoDecoder::prefetch(const QString &filePath, double sourceTimestampSec) 
     double frameTolerance = 0.05;
     for (const auto &cached : m_frameBuffer) {
         if (cached.filePath == filePath && std::abs(cached.pts - sourceTimestampSec) <= frameTolerance) {
-            return;
+            return; // Already cached
         }
     }
 
+    // --- 2. Decode under per-context lock ---
+    std::mutex &ctxMutex = ctx->decodeMutex;
+    cacheLock.unlock();
+
+    std::lock_guard<std::mutex> decodeLock(ctxMutex);
     decodeFrameInternal(ctx, sourceTimestampSec);
 }
 
@@ -328,9 +351,12 @@ bool VideoDecoder::decodeFrameInternal(StreamDecoderContext *ctx, double targetT
             latestDecoded = imgCopy;
             ctx->lastDecodedImage = imgCopy;
 
-            m_frameBuffer.push_back({imgCopy, currentSec, frameDuration, ctx->filePath});
-            if (m_frameBuffer.size() > MAX_BUFFERED_FRAMES) {
-                m_frameBuffer.pop_front();
+            {
+                std::lock_guard<std::mutex> bufLock(m_mutex);
+                m_frameBuffer.push_back({imgCopy, currentSec, frameDuration, ctx->filePath});
+                if (m_frameBuffer.size() > MAX_BUFFERED_FRAMES) {
+                    m_frameBuffer.pop_front();
+                }
             }
 
             if (currentSec >= targetTimestampSec - (frameDuration * 0.75) || isSequential) {

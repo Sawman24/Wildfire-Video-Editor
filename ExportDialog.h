@@ -2,6 +2,7 @@
 
 #include <QDialog>
 #include <QComboBox>
+#include <QCheckBox>
 #include <QLineEdit>
 #include <QPushButton>
 #include <QProgressBar>
@@ -41,6 +42,8 @@ private:
     QComboBox    *m_resolutionCombo = nullptr;
     QComboBox    *m_fpsCombo = nullptr;
     QComboBox    *m_qualityCombo = nullptr;
+    QCheckBox    *m_exportAudioCheck = nullptr;
+    QComboBox    *m_audioBitrateCombo = nullptr;
     QLineEdit    *m_pathEdit = nullptr;
     QPushButton  *m_browseBtn = nullptr;
     QProgressBar *m_progressBar = nullptr;

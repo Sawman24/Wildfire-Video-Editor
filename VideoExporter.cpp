@@ -468,8 +468,10 @@ void VideoExporter::exportWorker(ExportSettings settings, QVector<TimelineClip> 
 
     // 4b. Configure Audio Encoder and Stream
     bool hasAudioClips = false;
-    for (const auto &c : clips) {
-        if (c.isAudio) { hasAudioClips = true; break; }
+    if (settings.exportAudio) {
+        for (const auto &c : clips) {
+            if (c.isAudio) { hasAudioClips = true; break; }
+        }
     }
 
     AVCodecContext *audioEncoderCtx = nullptr;
@@ -487,7 +489,7 @@ void VideoExporter::exportWorker(ExportSettings settings, QVector<TimelineClip> 
             audioEncoderCtx->sample_rate = 48000;
             av_channel_layout_default(&audioEncoderCtx->ch_layout, 2);
             audioEncoderCtx->sample_fmt = AV_SAMPLE_FMT_FLTP;
-            audioEncoderCtx->bit_rate = 192000;
+            audioEncoderCtx->bit_rate = settings.audioBitrate; // Use user-specified bitrate
             audioEncoderCtx->time_base = {1, 48000};
 
             if (outFormatCtx->oformat->flags & AVFMT_GLOBALHEADER) {

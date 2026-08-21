@@ -52,6 +52,10 @@ struct StreamDecoderContext {
 
     ~StreamDecoderContext();
     void cleanup();
+
+    // Per-context decode mutex — guards this context's FFmpeg I/O independently
+    // so multiple clips from different files can decode concurrently.
+    std::mutex decodeMutex;
 };
 
 /**

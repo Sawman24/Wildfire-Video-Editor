@@ -66,6 +66,19 @@ bool ProjectManager::saveProject(const QString &filePath,
         cobj["volumeDb"] = c.volumeDb;
         cobj["pan"] = c.pan;
 
+        // Speed & Retiming
+        cobj["speedMultiplier"] = c.speedMultiplier;
+        cobj["isReversed"] = c.isReversed;
+
+        // Transitions
+        cobj["fadeInDurationSec"]  = c.fadeInDurationSec;
+        cobj["fadeOutDurationSec"] = c.fadeOutDurationSec;
+        cobj["fadeInType"]  = static_cast<int>(c.fadeInType);
+        cobj["fadeOutType"] = static_cast<int>(c.fadeOutType);
+
+        // Linking
+        cobj["linkedGroupId"] = c.linkedGroupId;
+
         clipsArray.append(cobj);
     }
     root["clips"] = clipsArray;
@@ -160,6 +173,16 @@ bool ProjectManager::loadProject(const QString &filePath,
 
         c.volumeDb = obj["volumeDb"].toDouble(0.0);
         c.pan = obj["pan"].toDouble(0.0);
+
+        c.speedMultiplier = obj["speedMultiplier"].toDouble(1.0);
+        c.isReversed = obj["isReversed"].toBool(false);
+
+        c.fadeInDurationSec  = obj["fadeInDurationSec"].toDouble(0.0);
+        c.fadeOutDurationSec = obj["fadeOutDurationSec"].toDouble(0.0);
+        c.fadeInType  = static_cast<TransitionType>(obj["fadeInType"].toInt(0));
+        c.fadeOutType = static_cast<TransitionType>(obj["fadeOutType"].toInt(0));
+
+        c.linkedGroupId = obj["linkedGroupId"].toInt(-1);
 
         clips.push_back(c);
     }

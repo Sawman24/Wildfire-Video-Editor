@@ -112,8 +112,26 @@ void ExportDialog::setupUi() {
     m_qualityCombo->addItem("Ultra / Master (32 Mbps)", static_cast<qint64>(32000000));
     gridLayout->addWidget(m_qualityCombo, 4, 1);
 
-    // 6. Output Path
-    gridLayout->addWidget(new QLabel("Destination File:", this), 5, 0);
+    // 6. Audio Export Toggle & Bitrate
+    gridLayout->addWidget(new QLabel("Export Audio:", this), 5, 0);
+    QHBoxLayout *audioLayout = new QHBoxLayout();
+    m_exportAudioCheck = new QCheckBox("Include audio track", this);
+    m_exportAudioCheck->setChecked(true);
+    audioLayout->addWidget(m_exportAudioCheck);
+    audioLayout->addSpacing(12);
+    m_audioBitrateCombo = new QComboBox(this);
+    m_audioBitrateCombo->addItem("96 kbps",  96000);
+    m_audioBitrateCombo->addItem("128 kbps", 128000);
+    m_audioBitrateCombo->addItem("192 kbps (Default)", 192000);
+    m_audioBitrateCombo->addItem("320 kbps", 320000);
+    m_audioBitrateCombo->setCurrentIndex(2); // Default: 192 kbps
+    audioLayout->addWidget(m_audioBitrateCombo);
+    audioLayout->addStretch(1);
+    connect(m_exportAudioCheck, &QCheckBox::toggled, m_audioBitrateCombo, &QComboBox::setEnabled);
+    gridLayout->addLayout(audioLayout, 5, 1);
+
+    // 7. Output Path
+    gridLayout->addWidget(new QLabel("Destination File:", this), 6, 0);
     QHBoxLayout *pathLayout = new QHBoxLayout();
     m_pathEdit = new QLineEdit(this);
     QString defaultMovies = QStandardPaths::writableLocation(QStandardPaths::MoviesLocation);
@@ -126,7 +144,7 @@ void ExportDialog::setupUi() {
 
     pathLayout->addWidget(m_pathEdit);
     pathLayout->addWidget(m_browseBtn);
-    gridLayout->addLayout(pathLayout, 5, 1);
+    gridLayout->addLayout(pathLayout, 6, 1);
 
     mainLayout->addLayout(gridLayout);
 
@@ -259,6 +277,10 @@ void ExportDialog::onStartExportClicked() {
         settings.videoCodec = AV_CODEC_ID_VP9;
     }
 
+    // Audio settings
+    settings.exportAudio  = m_exportAudioCheck->isChecked();
+    settings.audioBitrate = m_audioBitrateCombo->currentData().toInt();
+
     // Determine export start time and duration based on selected range mode
     QString rangeMode = m_rangeCombo->currentData().toString();
     double minClipStart = std::numeric_limits<double>::max();
@@ -286,6 +308,8 @@ void ExportDialog::onStartExportClicked() {
     m_resolutionCombo->setEnabled(false);
     m_fpsCombo->setEnabled(false);
     m_qualityCombo->setEnabled(false);
+    m_exportAudioCheck->setEnabled(false);
+    m_audioBitrateCombo->setEnabled(false);
     m_pathEdit->setEnabled(false);
     m_browseBtn->setEnabled(false);
     m_exportBtn->setEnabled(false);
@@ -319,6 +343,8 @@ void ExportDialog::onExportFinished(bool success, const QString &message) {
     m_resolutionCombo->setEnabled(true);
     m_fpsCombo->setEnabled(true);
     m_qualityCombo->setEnabled(true);
+    m_exportAudioCheck->setEnabled(true);
+    m_audioBitrateCombo->setEnabled(m_exportAudioCheck->isChecked());
     m_pathEdit->setEnabled(true);
     m_browseBtn->setEnabled(true);
     m_exportBtn->setEnabled(true);

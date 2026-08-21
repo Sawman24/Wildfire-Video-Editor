@@ -29,6 +29,9 @@ struct ExportSettings {
     QString formatName = "mp4"; // "mp4", "mov", "mkv", "webm"
     double startTimelineSec = 0.0;
     double durationSec = 10.0;
+    // Audio settings
+    int  audioBitrate = 192000; // bps (e.g. 96000, 128000, 192000, 320000)
+    bool exportAudio  = true;
 };
 
 /**

@@ -374,11 +374,28 @@ bool TimelineWidget::deleteSelectedClip() {
             }
         }
 
-        for (int id : toDelete) {
-            removeClip(id);
+        // Batch erase — one pass through m_clips, one repaint, one signal
+        QVector<int> deletedIds;
+        m_clips.erase(
+            std::remove_if(m_clips.begin(), m_clips.end(), [&](const TimelineClip &c) {
+                if (toDelete.contains(c.id)) {
+                    deletedIds.append(c.id);
+                    return true;
+                }
+                return false;
+            }),
+            m_clips.end()
+        );
+
+        for (int id : deletedIds) {
+            emit clipDeleted(id);
         }
+
         m_selectedClipIds.clear();
         m_selectedClipId = -1;
+        updateScrollRange();
+        emit timelineModified();
+        update();
         return true;
     }
     return false;
@@ -410,7 +427,7 @@ bool TimelineWidget::splitClip(int clipId, double splitTimeSec) {
         secondClip.id = m_nextClipId++;
         secondClip.startTimeSec = splitTimeSec;
         secondClip.durationSec = secondPartDuration;
-        secondClip.mediaStartOffsetSec = it->mediaStartOffsetSec + firstPartDuration;
+        secondClip.mediaStartOffsetSec = it->mediaStartOffsetSec + (firstPartDuration * it->speedMultiplier);
 
         if (newGroupId != -1) {
             secondClip.linkedGroupId = newGroupId;
@@ -534,7 +551,34 @@ bool TimelineWidget::snapSelectedClipsToPreviousLeft() {
         return false; // Already snapped flush
     }
 
-    // 3. Shift all selected clips to the left by delta
+    // 3. Collision check: ensure no selected clip would overlap an unselected clip after the shift.
+    //    If it would, clamp delta so we only move as far as allowed.
+    for (const auto *selClip : selectedClips) {
+        double newStart = selClip->startTimeSec - delta;
+        double newEnd   = newStart + selClip->durationSec;
+
+        for (const auto &other : m_clips) {
+            if (targetIds.contains(other.id)) continue;           // skip selected
+            if (other.trackIndex != selClip->trackIndex) continue; // different track — no collision
+
+            double otherEnd   = other.startTimeSec + other.durationSec;
+            double otherStart = other.startTimeSec;
+
+            // Would the moved clip overlap this unselected clip?
+            if (newStart < otherEnd - 0.001 && newEnd > otherStart + 0.001) {
+                // Clamp: don't move further left than the right edge of this blocker
+                double maxAllowedDelta = selClip->startTimeSec - otherEnd;
+                if (maxAllowedDelta < 0.0) maxAllowedDelta = 0.0;
+                delta = std::min(delta, maxAllowedDelta);
+            }
+        }
+    }
+
+    if (delta <= 0.0001) {
+        return false; // Collision prevents any movement
+    }
+
+    // 4. Shift all selected clips to the left by delta
     for (auto *clipPtr : selectedClips) {
         clipPtr->startTimeSec = std::max(0.0, clipPtr->startTimeSec - delta);
         emit clipMoved(clipPtr->id, clipPtr->trackIndex, clipPtr->startTimeSec);
