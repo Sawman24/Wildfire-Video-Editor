@@ -18,7 +18,8 @@ int main(int argc, char *argv[]) {
     // 2. Initialize Qt Application
     QApplication app(argc, argv);
     app.setApplicationName("Wildfire Video Editor");
-    app.setOrganizationName("Wildfire");
+    app.setOrganizationName("Torsion Interactive");
+    app.setOrganizationDomain("torsioninteractive.com");
     app.setApplicationVersion("1.0.0");
 
     // 3. Create and show primary application window

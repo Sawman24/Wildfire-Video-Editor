@@ -183,7 +183,7 @@ if(APPLE)
     )
     set_target_properties(WildfireVideoEditor PROPERTIES
         MACOSX_BUNDLE_BUNDLE_NAME "Wildfire Video Editor"
-        MACOSX_BUNDLE_GUI_IDENTIFIER "com.wildfire.videoeditor"
+        MACOSX_BUNDLE_GUI_IDENTIFIER "com.torsioninteractive.wildfire"
         MACOSX_BUNDLE_BUNDLE_VERSION "${PROJECT_VERSION}"
         MACOSX_BUNDLE_SHORT_VERSION_STRING "${PROJECT_VERSION_MAJOR}.${PROJECT_VERSION_MINOR}"
     )

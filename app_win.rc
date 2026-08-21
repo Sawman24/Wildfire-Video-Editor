@@ -17,11 +17,11 @@ BEGIN
     BEGIN
         BLOCK "040904b0"   // Language: English (US), Code page: Unicode
         BEGIN
-            VALUE "CompanyName",      "Wildfire\0"
+            VALUE "CompanyName",      "Torsion Interactive\0"
             VALUE "FileDescription",  "Wildfire Video Editor\0"
             VALUE "FileVersion",      "1.0.0.0\0"
             VALUE "InternalName",     "WildfireVideoEditor\0"
-            VALUE "LegalCopyright",   "Copyright (C) 2024 Wildfire\0"
+            VALUE "LegalCopyright",   "Copyright (C) 2024 Torsion Interactive — torsioninteractive.com\0"
             VALUE "OriginalFilename", "WildfireVideoEditor.exe\0"
             VALUE "ProductName",      "Wildfire Video Editor\0"
             VALUE "ProductVersion",   "1.0.0.0\0"
