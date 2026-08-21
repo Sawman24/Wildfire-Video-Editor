@@ -21,6 +21,7 @@
 #include <QMimeData>
 #include <QFileInfo>
 #include <QKeyEvent>
+#include <QShortcut>
 #include <cmath>
 
 MainWindow::MainWindow(QWidget *parent)
@@ -53,6 +54,19 @@ MainWindow::MainWindow(QWidget *parent)
     connect(m_timeline, &TimelineWidget::seekRequested, this, &MainWindow::onTimelineSeekRequested);
     connect(m_timeline, &TimelineWidget::timelineModified, this, &MainWindow::onTimelineModified);
     connect(m_timeline, &TimelineWidget::clipSelected, this, &MainWindow::onTimelineClipSelected);
+
+    // Global Window-Level Shortcuts
+    new QShortcut(QKeySequence(Qt::CTRL | Qt::Key_L), this, [this]() {
+        m_timeline->toggleLinkSelectedClips();
+    }, Qt::WindowShortcut);
+
+    new QShortcut(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_L), this, [this]() {
+        if (m_linkBtn) {
+            m_linkBtn->setChecked(!m_linkBtn->isChecked());
+        } else {
+            m_timeline->setLinkedSelectionEnabled(!m_timeline->isLinkedSelectionEnabled());
+        }
+    }, Qt::WindowShortcut);
     connect(m_timeline, &TimelineWidget::mediaDropped, this, [this](const QString &filePath, int trackIdx, double dropTime) {
         if (filePath.isEmpty()) return;
         QFileInfo info(filePath);
@@ -356,14 +370,14 @@ void MainWindow::setupTimelineToolbar(QWidget *container, QVBoxLayout *parentLay
     connect(m_snapBtn, &QPushButton::toggled, this, &MainWindow::onSnappingToggled);
     tbLayout->addWidget(m_snapBtn);
 
-    QPushButton *linkBtn = new QPushButton("Link", toolbar);
-    linkBtn->setCheckable(true);
-    linkBtn->setChecked(false);
-    linkBtn->setToolTip("Linked Selection (Cmd+Shift+L) — Keep paired video and audio clips synchronized");
-    connect(linkBtn, &QPushButton::toggled, this, [this](bool checked) {
+    m_linkBtn = new QPushButton("Link", toolbar);
+    m_linkBtn->setCheckable(true);
+    m_linkBtn->setChecked(true);
+    m_linkBtn->setToolTip("Linked Selection (Cmd+Shift+L / Ctrl+Shift+L) — Keep paired video and audio clips synchronized");
+    connect(m_linkBtn, &QPushButton::toggled, this, [this](bool checked) {
         m_timeline->setLinkedSelectionEnabled(checked);
     });
-    tbLayout->addWidget(linkBtn);
+    tbLayout->addWidget(m_linkBtn);
 
     QFrame *sep3 = new QFrame(toolbar);
     sep3->setFrameShape(QFrame::VLine);
@@ -499,11 +513,11 @@ void MainWindow::setupMenus() {
     editMenu->addAction("&Paste Clip", QKeySequence::Paste, this, &MainWindow::onPasteClipClicked);
     editMenu->addAction("D&uplicate Clip", QKeySequence("Ctrl+D"), this, &MainWindow::onDuplicateClipClicked);
     editMenu->addSeparator();
-    editMenu->addAction("&Link / Unlink Selected", QKeySequence("Ctrl+L"), this, [this]() {
+    editMenu->addAction("&Link / Unlink Selected", QKeySequence(Qt::CTRL | Qt::Key_L), this, [this]() {
         m_timeline->toggleLinkSelectedClips();
     });
     editMenu->addSeparator();
-    editMenu->addAction("Split at &Playhead", QKeySequence("Ctrl+B"), this, &MainWindow::onSplitAtPlayheadClicked);
+    editMenu->addAction("Split at &Playhead", QKeySequence(Qt::CTRL | Qt::Key_B), this, &MainWindow::onSplitAtPlayheadClicked);
     editMenu->addAction("&Delete Selected", QKeySequence::Delete, this, &MainWindow::onDeleteSelectedClicked);
     editMenu->addAction("&Insert at Playhead", QKeySequence("W"), this, &MainWindow::onInsertMediaAtPlayhead);
 
@@ -519,8 +533,12 @@ void MainWindow::setupMenus() {
     QMenu *toolsMenu = menuBar()->addMenu("&Tools");
     toolsMenu->addAction("&Selection Tool", QKeySequence("V"), this, &MainWindow::onSelectToolClicked);
     toolsMenu->addAction("&Razor Tool", QKeySequence("C"), this, &MainWindow::onRazorToolClicked);
-    toolsMenu->addAction("Toggle &Linked Selection", QKeySequence("Ctrl+Shift+L"), this, [this]() {
-        m_timeline->setLinkedSelectionEnabled(!m_timeline->isLinkedSelectionEnabled());
+    toolsMenu->addAction("Toggle &Linked Selection", QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_L), this, [this]() {
+        if (m_linkBtn) {
+            m_linkBtn->setChecked(!m_linkBtn->isChecked());
+        } else {
+            m_timeline->setLinkedSelectionEnabled(!m_timeline->isLinkedSelectionEnabled());
+        }
     });
     toolsMenu->addAction("Toggle &Snapping", QKeySequence("N"), this, [this]() {
         m_snapBtn->setChecked(!m_snapBtn->isChecked());
@@ -1219,7 +1237,15 @@ void MainWindow::keyPressEvent(QKeyEvent *event) {
         onDuplicateClipClicked();
         event->accept();
     } else if (event->key() == Qt::Key_L && hasCtrlOrMeta) {
-        m_timeline->toggleLinkSelectedClips();
+        if (event->modifiers() & Qt::ShiftModifier) {
+            if (m_linkBtn) {
+                m_linkBtn->setChecked(!m_linkBtn->isChecked());
+            } else {
+                m_timeline->setLinkedSelectionEnabled(!m_timeline->isLinkedSelectionEnabled());
+            }
+        } else {
+            m_timeline->toggleLinkSelectedClips();
+        }
         event->accept();
     } else if (event->key() == Qt::Key_V && !hasCtrlOrMeta) {
         onSelectToolClicked();

@@ -150,6 +150,7 @@ private:
     QPushButton *m_splitBtn = nullptr;
     QPushButton *m_deleteBtn = nullptr;
     QPushButton *m_snapBtn = nullptr;
+    QPushButton *m_linkBtn = nullptr;
     QPushButton *m_insertBtn = nullptr;
 
     // Status bar labels

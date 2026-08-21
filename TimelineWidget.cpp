@@ -217,6 +217,9 @@ bool TimelineWidget::isClipSelected(int clipId) const {
 }
 
 void TimelineWidget::linkSelectedClips() {
+    if (m_selectedClipIds.isEmpty() && m_selectedClipId != -1) {
+        m_selectedClipIds.insert(m_selectedClipId);
+    }
     if (m_selectedClipIds.size() >= 2) {
         int gid = m_nextGroupId++;
         for (auto &clip : m_clips) {
@@ -230,8 +233,17 @@ void TimelineWidget::linkSelectedClips() {
 }
 
 void TimelineWidget::unlinkSelectedClips() {
+    if (m_selectedClipIds.isEmpty() && m_selectedClipId != -1) {
+        m_selectedClipIds.insert(m_selectedClipId);
+    }
+    QSet<int> targetGroups;
+    for (const auto &clip : m_clips) {
+        if (m_selectedClipIds.contains(clip.id) && clip.linkedGroupId != -1) {
+            targetGroups.insert(clip.linkedGroupId);
+        }
+    }
     for (auto &clip : m_clips) {
-        if (m_selectedClipIds.contains(clip.id)) {
+        if (m_selectedClipIds.contains(clip.id) || targetGroups.contains(clip.linkedGroupId)) {
             clip.linkedGroupId = -1;
         }
     }
@@ -240,6 +252,11 @@ void TimelineWidget::unlinkSelectedClips() {
 }
 
 void TimelineWidget::toggleLinkSelectedClips() {
+    if (m_selectedClipIds.isEmpty() && m_selectedClipId != -1) {
+        m_selectedClipIds.insert(m_selectedClipId);
+    }
+    if (m_selectedClipIds.isEmpty()) return;
+
     bool anyLinked = false;
     for (const auto &clip : m_clips) {
         if (m_selectedClipIds.contains(clip.id) && clip.linkedGroupId != -1) {
@@ -1098,6 +1115,17 @@ void TimelineWidget::mousePressEvent(QMouseEvent *event) {
                 m_clipDragStartDuration = m_clips[i].durationSec;
                 m_clipDragStartOffset = m_clips[i].mediaStartOffsetSec;
 
+                m_linkedDragStartTimes.clear();
+                QVector<int> linked = getLinkedClipIds(clickedId);
+                for (int lid : linked) {
+                    for (const auto &c : m_clips) {
+                        if (c.id == lid) {
+                            m_linkedDragStartTimes[lid] = c.startTimeSec;
+                            break;
+                        }
+                    }
+                }
+
                 if (event->position().x() <= rect.left() + TRIM_HANDLE_WIDTH) {
                     m_dragMode = DragMode::TrimStart;
                 } else if (event->position().x() >= rect.right() - TRIM_HANDLE_WIDTH) {
@@ -1173,7 +1201,7 @@ void TimelineWidget::mouseMoveEvent(QMouseEvent *event) {
             double deltaTime = deltaX / m_pixelsPerSec;
             double rawStart = std::max(0.0, m_clipDragStartTime + deltaTime);
             double snappedStart = applySnapping(rawStart);
-            double timeShift = snappedStart - it->startTimeSec;
+            double actualDelta = snappedStart - m_clipDragStartTime;
 
             int newTrack = yToTrackIndex(static_cast<int>(event->position().y()));
             if (newTrack == -1) newTrack = it->trackIndex;
@@ -1188,11 +1216,8 @@ void TimelineWidget::mouseMoveEvent(QMouseEvent *event) {
                     return c.id == id;
                 });
                 if (linkIt != m_clips.end()) {
-                    if (id == m_selectedClipId) {
-                        linkIt->startTimeSec = snappedStart;
-                    } else {
-                        linkIt->startTimeSec = std::max(0.0, linkIt->startTimeSec + timeShift);
-                    }
+                    double origStart = m_linkedDragStartTimes.value(id, linkIt->startTimeSec);
+                    linkIt->startTimeSec = std::max(0.0, origStart + actualDelta);
                     emit clipMoved(linkIt->id, linkIt->trackIndex, linkIt->startTimeSec);
                 }
             }

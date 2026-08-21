@@ -227,6 +227,7 @@ QImage VideoDecoder::getFrame(const QString &filePath, double sourceTimestampSec
         return ctx->stillImage;
     }
 
+    // 1. Instant Cache Hit Check
     double frameTolerance = 0.05;
     for (const auto &cached : m_frameBuffer) {
         if (cached.filePath == filePath && std::abs(cached.pts - sourceTimestampSec) <= frameTolerance) {
@@ -234,13 +235,28 @@ QImage VideoDecoder::getFrame(const QString &filePath, double sourceTimestampSec
         }
     }
 
+    // 2. Decode frame
     if (decodeFrameInternal(ctx, sourceTimestampSec)) {
         for (auto it = m_frameBuffer.rbegin(); it != m_frameBuffer.rend(); ++it) {
             if (it->filePath == filePath) {
                 return it->image;
             }
         }
+        if (!ctx->lastDecodedImage.isNull()) {
+            return ctx->lastDecodedImage;
+        }
     }
+
+    // 3. Fallback: return closest cached frame or last decoded image for this file
+    if (!ctx->lastDecodedImage.isNull()) {
+        return ctx->lastDecodedImage;
+    }
+    for (auto it = m_frameBuffer.rbegin(); it != m_frameBuffer.rend(); ++it) {
+        if (it->filePath == filePath) {
+            return it->image;
+        }
+    }
+
     return QImage();
 }
 
@@ -263,23 +279,32 @@ void VideoDecoder::prefetch(const QString &filePath, double sourceTimestampSec) 
 bool VideoDecoder::decodeFrameInternal(StreamDecoderContext *ctx, double targetTimestampSec) {
     if (!ctx || !ctx->formatCtx || !ctx->codecCtx) return false;
 
-    targetTimestampSec = std::clamp(targetTimestampSec, 0.0, ctx->duration > 0.0 ? ctx->duration : targetTimestampSec);
+    if (ctx->duration > 0.0) {
+        targetTimestampSec = std::clamp(targetTimestampSec, 0.0, ctx->duration);
+    } else {
+        targetTimestampSec = std::max(0.0, targetTimestampSec);
+    }
 
     double frameDuration = (ctx->fps > 0.0) ? (1.0 / ctx->fps) : (1.0 / 30.0);
     
     bool isSequential = (ctx->currentPts >= 0.0 && 
-                         targetTimestampSec >= ctx->currentPts - (frameDuration * 1.5) && 
-                         targetTimestampSec <= ctx->currentPts + 1.2);
+                         targetTimestampSec >= ctx->currentPts - (frameDuration * 0.5) && 
+                         targetTimestampSec <= ctx->currentPts + 1.5);
 
     if (!isSequential) {
         int64_t targetPts = static_cast<int64_t>(targetTimestampSec / av_q2d(ctx->timeBase));
-        if (av_seek_frame(ctx->formatCtx, ctx->videoStreamIdx, targetPts, AVSEEK_FLAG_BACKWARD) >= 0) {
-            avcodec_flush_buffers(ctx->codecCtx);
-            ctx->currentPts = -1.0;
+        if (av_seek_frame(ctx->formatCtx, ctx->videoStreamIdx, targetPts, AVSEEK_FLAG_BACKWARD) < 0) {
+            if (av_seek_frame(ctx->formatCtx, -1, static_cast<int64_t>(targetTimestampSec * AV_TIME_BASE), AVSEEK_FLAG_BACKWARD) < 0) {
+                av_seek_frame(ctx->formatCtx, ctx->videoStreamIdx, 0, AVSEEK_FLAG_BACKWARD);
+            }
         }
+        avcodec_flush_buffers(ctx->codecCtx);
+        ctx->currentPts = -1.0;
     }
 
-    int attempts = 80;
+    int attempts = 400; // Increased to ensure large GOPs in long media are fully traversed
+    QImage latestDecoded;
+
     while (attempts-- > 0) {
         int res = avcodec_receive_frame(ctx->codecCtx, ctx->rawFrame);
         if (res == 0) {
@@ -300,6 +325,8 @@ bool VideoDecoder::decodeFrameInternal(StreamDecoderContext *ctx, double targetT
 
             QImage image(ctx->rgbaFrame->data[0], ctx->width, ctx->height, ctx->rgbaFrame->linesize[0], QImage::Format_RGBA8888);
             QImage imgCopy = image.copy();
+            latestDecoded = imgCopy;
+            ctx->lastDecodedImage = imgCopy;
 
             m_frameBuffer.push_back({imgCopy, currentSec, ctx->filePath});
             if (m_frameBuffer.size() > MAX_BUFFERED_FRAMES) {
@@ -328,6 +355,15 @@ bool VideoDecoder::decodeFrameInternal(StreamDecoderContext *ctx, double targetT
         } else {
             break;
         }
+    }
+
+    if (!latestDecoded.isNull()) {
+        emit frameReady(latestDecoded, targetTimestampSec);
+        return true;
+    }
+    if (!ctx->lastDecodedImage.isNull()) {
+        emit frameReady(ctx->lastDecodedImage, targetTimestampSec);
+        return true;
     }
 
     return false;

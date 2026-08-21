@@ -278,7 +278,7 @@ private:
 
     EditTool m_activeTool = EditTool::Select;
     bool     m_snappingEnabled = true;
-    bool     m_linkedSelectionEnabled = false; // Off by default: clips selected individually unless user enables Link or Shift-selects
+    bool     m_linkedSelectionEnabled = true; // Enabled by default: paired video/audio stay linked unless unlinked or toggled
 
     int       m_selectedClipId = -1;
     QSet<int> m_selectedClipIds;
@@ -303,6 +303,7 @@ private:
     double   m_clipDragStartTime = 0.0;
     double   m_clipDragStartDuration = 0.0;
     double   m_clipDragStartOffset = 0.0;
+    QMap<int, double> m_linkedDragStartTimes;
 
     std::optional<TimelineClip> m_clipboardClip;
 };
