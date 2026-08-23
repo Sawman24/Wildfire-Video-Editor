@@ -160,6 +160,7 @@ set(SOURCES
     ProjectManager.cpp
     AudioEngine.cpp
     UndoCommands.cpp
+    MediaPoolWidget.cpp
 )
 
 set(HEADERS
@@ -174,6 +175,7 @@ set(HEADERS
     ProjectManager.h
     AudioEngine.h
     UndoCommands.h
+    MediaPoolWidget.h
 )
 
 if(APPLE)

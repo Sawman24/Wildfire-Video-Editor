@@ -20,6 +20,7 @@ class VideoViewport;
 class InspectorWidget;
 class AudioMeterWidget;
 class AudioEngine;
+class MediaPoolWidget;
 
 /**
  * @brief Professional native NLE workstation main window featuring dockable panels,
@@ -46,8 +47,10 @@ private slots:
 
     // Media & Asset Management
     void onImportMediaClicked();
-    void onMediaItemDoubleClicked(QListWidgetItem *item);
     void onInsertMediaAtPlayhead();
+    void onMediaInsertRequested(const QString &filePath);
+    void onMediaRelinked(const QString &oldPath, const QString &newPath);
+    void onMediaRemoved(const QString &filePath);
 
     // Master Timeline Playback Controls
     void onPlayPauseClicked();
@@ -102,7 +105,6 @@ private:
     void setupTimelineToolbar(QWidget *container, QVBoxLayout *parentLayout);
     void setupMenus();
     void setupStyles();
-    void loadMediaFile(const QString &filePath, bool insertToTimeline = true);
     void syncTimelinePlayback(double timelineSec);
     void pushUndoSnapshot(const QString &actionName);
 
@@ -129,10 +131,10 @@ private:
     bool          m_isUserScrubbing = false;
 
     // UI Docks & Widgets
-    QDockWidget *m_mediaPoolDock = nullptr;
-    QDockWidget *m_inspectorDock = nullptr;
-    QDockWidget *m_timelineDock = nullptr;
-    QListWidget *m_mediaList = nullptr;
+    QDockWidget      *m_mediaPoolDock = nullptr;
+    QDockWidget      *m_inspectorDock = nullptr;
+    QDockWidget      *m_timelineDock = nullptr;
+    MediaPoolWidget  *m_mediaPool = nullptr;
 
     // Transport Controls
     QPushButton *m_playPauseBtn = nullptr;

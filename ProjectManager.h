@@ -15,7 +15,8 @@ public:
                             const QVector<TimelineMarker> &markers,
                             double duration,
                             double inPoint,
-                            double outPoint);
+                            double outPoint,
+                            const QStringList &mediaPoolFiles = {});
 
     static bool loadProject(const QString &filePath,
                             QVector<TimelineTrack> &tracks,
@@ -23,5 +24,6 @@ public:
                             QVector<TimelineMarker> &markers,
                             double &duration,
                             double &inPoint,
-                            double &outPoint);
+                            double &outPoint,
+                            QStringList *outMediaPoolFiles = nullptr);
 };

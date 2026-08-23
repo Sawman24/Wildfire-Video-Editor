@@ -10,13 +10,31 @@ bool ProjectManager::saveProject(const QString &filePath,
                                 const QVector<TimelineMarker> &markers,
                                 double duration,
                                 double inPoint,
-                                double outPoint)
+                                double outPoint,
+                                const QStringList &mediaPoolFiles)
 {
     QJsonObject root;
     root["version"] = "1.0";
     root["duration"] = duration;
     root["inPoint"] = inPoint;
     root["outPoint"] = outPoint;
+
+    // 0. Media Pool Assets
+    QJsonArray mediaPoolArray;
+    QSet<QString> uniqueFiles;
+    for (const auto &p : mediaPoolFiles) {
+        if (!p.isEmpty() && !uniqueFiles.contains(p)) {
+            uniqueFiles.insert(p);
+            mediaPoolArray.append(p);
+        }
+    }
+    for (const auto &c : clips) {
+        if (!c.filePath.isEmpty() && !uniqueFiles.contains(c.filePath)) {
+            uniqueFiles.insert(c.filePath);
+            mediaPoolArray.append(c.filePath);
+        }
+    }
+    root["mediaPool"] = mediaPoolArray;
 
     // 1. Tracks
     QJsonArray tracksArray;
@@ -110,7 +128,8 @@ bool ProjectManager::loadProject(const QString &filePath,
                                 QVector<TimelineMarker> &markers,
                                 double &duration,
                                 double &inPoint,
-                                double &outPoint)
+                                double &outPoint,
+                                QStringList *outMediaPoolFiles)
 {
     QFile file(filePath);
     if (!file.open(QIODevice::ReadOnly)) {
@@ -125,6 +144,20 @@ bool ProjectManager::loadProject(const QString &filePath,
     duration = root["duration"].toDouble(60.0);
     inPoint = root["inPoint"].toDouble(-1.0);
     outPoint = root["outPoint"].toDouble(-1.0);
+
+    // 0. Media Pool Assets
+    if (outMediaPoolFiles) {
+        outMediaPoolFiles->clear();
+        if (root.contains("mediaPool") && root["mediaPool"].isArray()) {
+            QJsonArray poolArray = root["mediaPool"].toArray();
+            for (const auto &val : poolArray) {
+                QString path = val.toString();
+                if (!path.isEmpty() && !outMediaPoolFiles->contains(path)) {
+                    outMediaPoolFiles->append(path);
+                }
+            }
+        }
+    }
 
     // 1. Tracks
     tracks.clear();
@@ -197,6 +230,15 @@ bool ProjectManager::loadProject(const QString &filePath,
         m.name = obj["name"].toString();
         m.color = QColor(obj["color"].toString("#ef4444"));
         markers.push_back(m);
+    }
+
+    // 4. Ensure all clip media paths are present in outMediaPoolFiles
+    if (outMediaPoolFiles) {
+        for (const auto &c : clips) {
+            if (!c.filePath.isEmpty() && !outMediaPoolFiles->contains(c.filePath)) {
+                outMediaPoolFiles->append(c.filePath);
+            }
+        }
     }
 
     return true;

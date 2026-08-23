@@ -8,6 +8,7 @@
 #include "ProjectManager.h"
 #include "AudioEngine.h"
 #include "UndoCommands.h"
+#include "MediaPoolWidget.h"
 
 #include <QVBoxLayout>
 #include <QHBoxLayout>
@@ -126,6 +127,9 @@ MainWindow::MainWindow(QWidget *parent)
                 m_timeline->addClip(audioClip);
             }
         }
+
+        // Also register in Media Pool
+        m_mediaPool->addMediaFile(filePath, false);
 
         pushUndoSnapshot("Insert Clip from Media Pool");
         syncTimelinePlayback(m_timeline->playheadPosition());
@@ -433,53 +437,18 @@ void MainWindow::setupTimelineToolbar(QWidget *container, QVBoxLayout *parentLay
     parentLayout->addWidget(toolbar);
 }
 
-class MediaPoolListWidget : public QListWidget {
-public:
-    explicit MediaPoolListWidget(QWidget *parent = nullptr) : QListWidget(parent) {
-        setDragEnabled(true);
-        setSelectionMode(QAbstractItemView::SingleSelection);
-        viewport()->setAcceptDrops(false);
-    }
-
-protected:
-    QMimeData* mimeData(const QList<QListWidgetItem *> &items) const override {
-        QMimeData *mime = new QMimeData();
-        QList<QUrl> urls;
-        for (const auto *item : items) {
-            QString path = item->data(Qt::UserRole).toString();
-            if (!path.isEmpty()) {
-                urls.append(QUrl::fromLocalFile(path));
-            }
-        }
-        mime->setUrls(urls);
-        if (!urls.isEmpty()) {
-            mime->setText(urls.first().toLocalFile());
-        }
-        return mime;
-    }
-};
-
 void MainWindow::setupDocks() {
     // 1. Media Pool Dock (Left)
     m_mediaPoolDock = new QDockWidget("Media Pool", this);
     m_mediaPoolDock->setAllowedAreas(Qt::LeftDockWidgetArea | Qt::RightDockWidgetArea);
 
-    QWidget *mediaContainer = new QWidget(m_mediaPoolDock);
-    QVBoxLayout *mediaLayout = new QVBoxLayout(mediaContainer);
-    mediaLayout->setContentsMargins(8, 8, 8, 8);
-    mediaLayout->setSpacing(8);
+    m_mediaPool = new MediaPoolWidget(m_mediaPoolDock);
+    connect(m_mediaPool, &MediaPoolWidget::mediaInsertRequested, this, &MainWindow::onMediaInsertRequested);
+    connect(m_mediaPool, &MediaPoolWidget::mediaRelinked, this, &MainWindow::onMediaRelinked);
+    connect(m_mediaPool, &MediaPoolWidget::mediaRemoved, this, &MainWindow::onMediaRemoved);
+    connect(m_mediaPool, &MediaPoolWidget::mediaImportClicked, this, &MainWindow::onImportMediaClicked);
 
-    QPushButton *importBtn = new QPushButton("Import Media...", mediaContainer);
-    importBtn->setFixedHeight(30);
-    connect(importBtn, &QPushButton::clicked, this, &MainWindow::onImportMediaClicked);
-    mediaLayout->addWidget(importBtn);
-
-    m_mediaList = new MediaPoolListWidget(mediaContainer);
-    m_mediaList->setAlternatingRowColors(true);
-    connect(m_mediaList, &QListWidget::itemDoubleClicked, this, &MainWindow::onMediaItemDoubleClicked);
-    mediaLayout->addWidget(m_mediaList);
-
-    m_mediaPoolDock->setWidget(mediaContainer);
+    m_mediaPoolDock->setWidget(m_mediaPool);
     addDockWidget(Qt::LeftDockWidgetArea, m_mediaPoolDock);
 
     // 2. Inspector Dock (Right)
@@ -705,6 +674,7 @@ void MainWindow::onNewProjectClicked() {
     m_timeline->clearTimeline();
     m_inspector->setClip(std::nullopt);
     m_viewport->clearViewport();
+    m_mediaPool->clearMediaPool();
     m_currentProjectPath.clear();
     setWindowTitle("Wildfire Video Editor — Untitled Project");
 }
@@ -717,11 +687,12 @@ void MainWindow::onOpenProjectClicked() {
     QVector<TimelineTrack> tracks;
     QVector<TimelineClip> clips;
     QVector<TimelineMarker> markers;
+    QStringList mediaPoolFiles;
     double duration = 60.0;
     double inPoint = -1.0;
     double outPoint = -1.0;
 
-    if (ProjectManager::loadProject(path, tracks, clips, markers, duration, inPoint, outPoint)) {
+    if (ProjectManager::loadProject(path, tracks, clips, markers, duration, inPoint, outPoint, &mediaPoolFiles)) {
         m_timeline->clearTimeline();
         for (const auto &clip : clips) {
             m_timeline->addClip(clip);
@@ -730,10 +701,21 @@ void MainWindow::onOpenProjectClicked() {
         if (inPoint >= 0) m_timeline->setInPoint(inPoint);
         if (outPoint >= 0) m_timeline->setOutPoint(outPoint);
 
+        // 1. Populate Media Pool with all project assets
+        m_mediaPool->setProjectMedia(mediaPoolFiles);
+
+        // 2. Pre-open decoders for all clips in the project
+        for (const auto &clip : clips) {
+            if (!clip.filePath.isEmpty() && QFileInfo::exists(clip.filePath)) {
+                m_decoder->openMedia(clip.filePath);
+            }
+        }
+
         m_currentProjectPath = path;
         QFileInfo info(path);
         setWindowTitle(QString("Wildfire Video Editor — %1").arg(info.fileName()));
         syncTimelinePlayback(0.0);
+        statusBar()->showMessage(QString("Loaded project %1 with %2 assets").arg(info.fileName()).arg(mediaPoolFiles.size()), 4000);
     } else {
         QMessageBox::warning(this, "Open Project", "Failed to load project file.");
     }
@@ -746,7 +728,8 @@ void MainWindow::onSaveProjectClicked() {
     }
 
     if (ProjectManager::saveProject(m_currentProjectPath, m_timeline->tracks(), m_timeline->clips(),
-                                   m_timeline->markers(), m_timeline->duration(), m_timeline->inPoint(), m_timeline->outPoint())) {
+                                   m_timeline->markers(), m_timeline->duration(), m_timeline->inPoint(), m_timeline->outPoint(),
+                                   m_mediaPool->allMediaFilePaths())) {
         statusBar()->showMessage("Project saved successfully.", 3000);
     }
 }
@@ -756,7 +739,8 @@ void MainWindow::onSaveProjectAsClicked() {
     if (path.isEmpty()) return;
 
     if (ProjectManager::saveProject(path, m_timeline->tracks(), m_timeline->clips(),
-                                   m_timeline->markers(), m_timeline->duration(), m_timeline->inPoint(), m_timeline->outPoint())) {
+                                   m_timeline->markers(), m_timeline->duration(), m_timeline->inPoint(), m_timeline->outPoint(),
+                                   m_mediaPool->allMediaFilePaths())) {
         m_currentProjectPath = path;
         QFileInfo info(path);
         setWindowTitle(QString("Wildfire Video Editor — %1").arg(info.fileName()));
@@ -941,31 +925,68 @@ void MainWindow::onAddAudioTrackClicked() {
 }
 
 void MainWindow::onInsertMediaAtPlayhead() {
-    QListWidgetItem *curItem = m_mediaList->currentItem();
-    if (!curItem) return;
+    // MediaPoolWidget triggers insertion for current item
+    // If no item is selected or handled, it does nothing
+}
 
-    QString filePath = curItem->data(Qt::UserRole).toString();
+void MainWindow::onImportMediaClicked() {
+    QStringList files = QFileDialog::getOpenFileNames(
+        this,
+        "Import Media Files",
+        QString(),
+        "All Supported Media (*.mp4 *.mov *.mkv *.avi *.webm *.png *.jpg *.jpeg *.webp *.bmp *.tiff *.gif *.wav *.mp3 *.aac *.m4a *.flac);;"
+        "Video Files (*.mp4 *.mov *.mkv *.avi *.webm *.m4v);;"
+        "Audio Files (*.wav *.mp3 *.aac *.m4a *.flac *.ogg);;"
+        "Image & Photo Files (*.png *.jpg *.jpeg *.webp *.bmp *.tiff *.gif);;"
+        "All Files (*)"
+    );
+
+    if (!files.isEmpty()) {
+        m_mediaPool->addMediaFiles(files, true);
+        pushUndoSnapshot("Import Media");
+    }
+}
+
+void MainWindow::onMediaInsertRequested(const QString &filePath) {
     if (filePath.isEmpty()) return;
 
     QFileInfo info(filePath);
-    int groupId = m_timeline->generateNextGroupId();
+    if (!info.exists()) {
+        QMessageBox::warning(this, "Insert Media", "Media file does not exist on disk.");
+        return;
+    }
 
+    if (!m_decoder->openMedia(filePath)) {
+        QMessageBox::warning(this, "Insert Media", "Could not decode media format.");
+        return;
+    }
+
+    int groupId = m_timeline->generateNextGroupId();
+    QString ext = info.suffix().toLower();
+    static const QStringList imageExts = {"png", "jpg", "jpeg", "webp", "bmp", "tiff", "tif", "gif", "ico", "svg"};
+    bool isPhoto = imageExts.contains(ext);
+    double clipDuration = m_decoder->duration();
+    if (isPhoto || clipDuration <= 0.1 || clipDuration >= 30000.0) {
+        clipDuration = 5.0; // Default 5.0 seconds for still photos
+    }
+
+    // 1. Create Video / Photo Clip on Track V1
     TimelineClip clip;
     clip.id = 0;
     clip.name = info.fileName();
     clip.filePath = filePath;
     clip.trackIndex = 0; // Track V1
     clip.startTimeSec = m_timeline->playheadPosition();
-    clip.durationSec = 5.0;
+    clip.durationSec = clipDuration;
     clip.mediaStartOffsetSec = 0.0;
-    clip.sourceMediaDurationSec = 5.0;
+    clip.sourceMediaDurationSec = isPhoto ? 36000.0 : m_decoder->duration();
     clip.isAudio = false;
-    clip.color = QColor(59, 130, 246);
+    clip.color = isPhoto ? QColor(245, 158, 11) : QColor(59, 130, 246); // Amber for photos, Sapphire for video
     clip.linkedGroupId = groupId;
-
     m_timeline->addClip(clip);
 
-    if (m_audioEngine && m_audioEngine->hasAudioStream(filePath)) {
+    // 2. Auto-create Paired Audio Clip on first audio track (for video files with audio)
+    if (!isPhoto && m_audioEngine && m_audioEngine->hasAudioStream(filePath)) {
         int firstAudioTrack = -1;
         const auto &tracks = m_timeline->tracks();
         for (int ti = 0; ti < tracks.size(); ++ti) {
@@ -986,85 +1007,35 @@ void MainWindow::onInsertMediaAtPlayhead() {
     syncTimelinePlayback(m_timeline->playheadPosition());
 }
 
-void MainWindow::onImportMediaClicked() {
-    QStringList files = QFileDialog::getOpenFileNames(
-        this,
-        "Import Media Files",
-        QString(),
-        "All Supported Media (*.mp4 *.mov *.mkv *.avi *.webm *.png *.jpg *.jpeg *.webp *.bmp *.tiff *.gif *.wav *.mp3 *.aac);;"
-        "Video Files (*.mp4 *.mov *.mkv *.avi *.webm);;"
-        "Image & Photo Files (*.png *.jpg *.jpeg *.webp *.bmp *.tiff *.gif);;"
-        "Audio Files (*.wav *.mp3 *.aac);;"
-        "All Files (*)"
-    );
+void MainWindow::onMediaRelinked(const QString &oldPath, const QString &newPath) {
+    if (oldPath.isEmpty() || newPath.isEmpty() || oldPath == newPath) return;
 
-    for (const QString &f : files) {
-        loadMediaFile(f, true);
-    }
-    pushUndoSnapshot("Import Media");
-}
+    QFileInfo newInfo(newPath);
+    bool modified = false;
 
-void MainWindow::onMediaItemDoubleClicked(QListWidgetItem *item) {
-    if (!item) return;
-    QString filePath = item->data(Qt::UserRole).toString();
-    if (!filePath.isEmpty()) {
-        loadMediaFile(filePath, false);
-    }
-}
-
-void MainWindow::loadMediaFile(const QString &filePath, bool insertToTimeline) {
-    if (filePath.isEmpty()) return;
-
-    QFileInfo info(filePath);
-    m_mediaList->addItem(info.fileName());
-    m_mediaList->item(m_mediaList->count() - 1)->setData(Qt::UserRole, filePath);
-
-    if (m_decoder->openMedia(filePath)) {
-        if (insertToTimeline) {
-            int groupId = m_timeline->generateNextGroupId();
-
-            QString ext = info.suffix().toLower();
-            static const QStringList imageExts = {"png", "jpg", "jpeg", "webp", "bmp", "tiff", "tif", "gif", "ico", "svg"};
-            bool isPhoto = imageExts.contains(ext);
-            double clipDuration = m_decoder->duration();
-            if (isPhoto || clipDuration <= 0.1 || clipDuration >= 30000.0) {
-                clipDuration = 5.0; // Default 5.0 seconds for still photos
+    for (auto c : m_timeline->clips()) {
+        if (c.filePath == oldPath) {
+            c.filePath = newPath;
+            if (c.isAudio) {
+                c.name = newInfo.fileName() + " [Audio]";
+            } else {
+                c.name = newInfo.fileName();
             }
-
-            // 1. Create Video / Photo Clip on Track V1
-            TimelineClip clip;
-            clip.id = 0;
-            clip.name = info.fileName();
-            clip.filePath = filePath;
-            clip.trackIndex = 0; // Track V1
-            clip.startTimeSec = m_timeline->playheadPosition();
-            clip.durationSec = clipDuration;
-            clip.mediaStartOffsetSec = 0.0;
-            clip.sourceMediaDurationSec = isPhoto ? 36000.0 : m_decoder->duration();
-            clip.isAudio = false;
-            clip.color = isPhoto ? QColor(245, 158, 11) : QColor(59, 130, 246); // Amber for photos, Sapphire for video
-            clip.linkedGroupId = groupId;
-            m_timeline->addClip(clip);
-
-            // 2. Auto-create Paired Audio Clip on first audio track (for video files with audio)
-            if (!isPhoto && m_audioEngine && m_audioEngine->hasAudioStream(filePath)) {
-                int firstAudioTrack = -1;
-                const auto &tracks = m_timeline->tracks();
-                for (int ti = 0; ti < tracks.size(); ++ti) {
-                    if (tracks[ti].isAudio) { firstAudioTrack = ti; break; }
-                }
-                if (firstAudioTrack >= 0) {
-                    TimelineClip audioClip = clip;
-                    audioClip.name = info.fileName() + " [Audio]";
-                    audioClip.trackIndex = firstAudioTrack;
-                    audioClip.isAudio = true;
-                    audioClip.color = QColor(16, 185, 129);
-                    audioClip.linkedGroupId = groupId;
-                    m_timeline->addClip(audioClip);
-                }
-            }
+            m_timeline->updateClipProperties(c);
+            modified = true;
         }
     }
+
+    if (modified) {
+        m_decoder->openMedia(newPath);
+        pushUndoSnapshot("Relink Media");
+        syncTimelinePlayback(m_timeline->playheadPosition());
+        statusBar()->showMessage(QString("Relinked %1 to %2").arg(QFileInfo(oldPath).fileName(), newInfo.fileName()), 4000);
+    }
+}
+
+void MainWindow::onMediaRemoved(const QString &filePath) {
+    statusBar()->showMessage(QString("Removed %1 from Media Pool").arg(QFileInfo(filePath).fileName()), 3000);
 }
 
 void MainWindow::onStepForwardClicked() {
@@ -1246,11 +1217,14 @@ void MainWindow::dragEnterEvent(QDragEnterEvent *event) {
 
 void MainWindow::dropEvent(QDropEvent *event) {
     const QList<QUrl> urls = event->mimeData()->urls();
+    QStringList paths;
     for (const QUrl &url : urls) {
         if (url.isLocalFile()) {
-            loadMediaFile(url.toLocalFile(), true);
-            break;
+            paths.append(url.toLocalFile());
         }
+    }
+    if (!paths.isEmpty()) {
+        m_mediaPool->addMediaFiles(paths, true);
     }
 }
 
